@@ -59,13 +59,13 @@ jobs:
         working-directory: anchors/r2
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: anchors/r2
       # Again with -tags s3server: the real-S3-server fixture and the Object
       # Lock test, which the plain run above never sees.
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: anchors/r2
           args: --build-tags=s3server
       - run: go build ./...
@@ -139,8 +139,9 @@ jobs:
         working-directory: chains/evm
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: chains/evm
+          args: --build-tags=e2e
       - run: go build -tags e2e ./...
         working-directory: chains/evm
       - run: go test -race -timeout 5m -count=1 ./...

@@ -51,7 +51,8 @@ make test-short # go test -short -race -count=1 ./...
 make test-submodules # chains/evm + anchors/r2 (separate modules — `./...` never reaches them; r2 runs against the in-process fake S3, no Docker)
 make test-e2e   # chains/evm's `//go:build e2e` tests (needs anvil on PATH)
 make vet        # go vet ./...
-make lint       # golangci-lint run
+make lint       # go vet + golangci-lint v2.15.x (errcheck + staticcheck only, .golangci.yml) in every go.work module, plus -tags s3server / e2e reruns
+make check      # lint + test + test-submodules (the delivery gate runs this target)
 make sqlc       # cd postgres && sqlc generate
 make sqlc-diff  # cd postgres && sqlc diff   (CI gate: generated code must match queries)
 make db         # bash scripts/dev-db.sh: idempotent `ledger` database + ledger_owner/app/ro roles on the shared local PostgreSQL 127.0.0.1:5432, no Docker (local dev database only)

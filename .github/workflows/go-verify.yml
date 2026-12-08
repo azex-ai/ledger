@@ -46,27 +46,36 @@ jobs:
       # existed before this line.
       - run: go vet -tags e2e ./...
         working-directory: chains/evm
+      # golangci-lint (errcheck + staticcheck only, .golangci.yml) analyses one
+      # module per run, so every go.work module gets its own step. The version
+      # is pinned to match the local toolchain (`make lint`).
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: chains/evm
+      # Again with -tags e2e: the e2e suite the plain run above never sees.
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
+          working-directory: chains/evm
+          args: --build-tags=e2e
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
           working-directory: anchors/r2
       # Again with -tags s3server: the real-S3-server fixture and the Object
       # Lock test, which the plain run above never sees.
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: anchors/r2
           args: --build-tags=s3server
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: anchors/r2/internal/s3test
 
   test:

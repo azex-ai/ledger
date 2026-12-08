@@ -258,7 +258,11 @@ func TestServiceWorker_ExtendsThePartitionHorizon(t *testing.T) {
 	go func() { done <- worker.Run(workerCtx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		// Not asserted: this test is about what the worker did while running, and a
+		// startup step racing the cancel may legitimately return context.Canceled.
+		if err := <-done; err != nil {
+			t.Logf("worker.Run returned: %v", err)
+		}
 	})
 
 	require.Eventually(t, func() bool {
@@ -305,7 +309,11 @@ func TestServiceWorker_WiresTheFullReconciler(t *testing.T) {
 	go func() { done <- worker.Run(workerCtx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		// Not asserted: this test is about what the worker did while running, and a
+		// startup step racing the cancel may legitimately return context.Canceled.
+		if err := <-done; err != nil {
+			t.Logf("worker.Run returned: %v", err)
+		}
 	})
 
 	require.Eventually(t, func() bool { return metrics.checkCount() > 0 }, 10*time.Second, 100*time.Millisecond,
@@ -358,7 +366,11 @@ func TestServiceWorker_SubscribeAfterRunIsAnError(t *testing.T) {
 	go func() { lateDone <- late.Run(lateCtx) }()
 	t.Cleanup(func() {
 		cancelLate()
-		<-lateDone
+		// Not asserted: this test is about what the worker did while running, and a
+		// startup step racing the cancel may legitimately return context.Canceled.
+		if err := <-lateDone; err != nil {
+			t.Logf("worker.Run returned: %v", err)
+		}
 	})
 
 	// Generous budget: this waits on a goroutine's first scheduling under

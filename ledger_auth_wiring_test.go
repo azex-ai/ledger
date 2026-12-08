@@ -256,7 +256,11 @@ func TestServiceWorker_EventPollerClaimLostWarningsReachTheInjectedLogger(t *tes
 	t.Cleanup(func() {
 		cancel()
 		releaseOnce()
-		<-done
+		// Not asserted: this test is about what the worker did while running, and a
+		// startup step racing the cancel may legitimately return context.Canceled.
+		if err := <-done; err != nil {
+			t.Logf("worker.Run returned: %v", err)
+		}
 	})
 
 	// Produce one event through the ordinary path.

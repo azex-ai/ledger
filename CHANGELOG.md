@@ -16,7 +16,13 @@ below note which artifact a change affects.
 
 ## [Unreleased]
 
-Nothing yet.
+### Tooling
+
+- golangci-lint is pinned to **v2.15.0** (CI and local) and narrowed to
+  **errcheck + staticcheck** (`linters.default: none`). `make lint` now runs
+  `go vet` and golangci-lint in every `go.work` module plus the `s3server` /
+  `e2e` tagged files; the new `make check` = lint + test + test-submodules.
+  CI lints `chains/evm` with `-tags e2e` as well. No library behaviour changes.
 
 ## [0.7.0] — 2026-11-26
 

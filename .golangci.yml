@@ -1,6 +1,18 @@
 version: "2"
 
+# Aaron 26-12-08: only errcheck and staticcheck. `default: none` turns off the
+# rest of the v2 "standard" set (govet, ineffassign, unused); `go vet` keeps
+# running on its own in `make vet` / `make lint` and go-verify.yml.
+#
+# go.work spans four modules (root, chains/evm, anchors/r2,
+# anchors/r2/internal/s3test). golangci-lint analyses one module per run, so
+# `make lint` and go-verify.yml invoke it once per module directory; every run
+# finds this file by walking up from its working directory.
 linters:
+  default: none
+  enable:
+    - errcheck
+    - staticcheck
   exclusions:
     # web/ carries a vendored third-party Go file under node_modules that is not
     # ours to lint (flatted). Never lint the JS workspace.

@@ -22,6 +22,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -158,6 +159,13 @@ func run() error {
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- worker.Run(workerCtx) }()
+	// stopWorker cancels the worker and waits for it to drain, returning
+	// Run's error so the early-exit paths below report it alongside their
+	// own failure instead of dropping it.
+	stopWorker := func() error {
+		cancelWorker()
+		return <-workerDone
+	}
 
 	// -----------------------------------------------------------------------
 	// Create a deposit booking and drive it to "confirming".
@@ -174,9 +182,7 @@ func run() error {
 		ChannelName:        "evm",
 	})
 	if err != nil {
-		cancelWorker()
-		<-workerDone
-		return fmt.Errorf("create booking: %w", err)
+		return errors.Join(fmt.Errorf("create booking: %w", err), stopWorker())
 	}
 	fmt.Printf("created booking uid=%s status=%s\n", booking.UID, booking.Status)
 
@@ -187,9 +193,7 @@ func run() error {
 		Source:         "event-subscribe-example",
 		IdempotencyKey: ledger.NewIdempotencyKey("event-demo-confirming"),
 	}); err != nil {
-		cancelWorker()
-		<-workerDone
-		return fmt.Errorf("transition: %w", err)
+		return errors.Join(fmt.Errorf("transition: %w", err), stopWorker())
 	}
 	fmt.Println("transitioned to confirming")
 
@@ -209,23 +213,18 @@ func run() error {
 		// same event to simulate that redelivery and show the dedupe-by-UID
 		// guard in `handle` is what makes it safe.
 		if err := handle(ctx, evt); err != nil {
-			cancelWorker()
-			<-workerDone
-			return fmt.Errorf("simulated redelivery: %w", err)
+			return errors.Join(fmt.Errorf("simulated redelivery: %w", err), stopWorker())
 		}
 	case <-time.After(3 * time.Second):
 		// Failing here rather than printing and carrying on: the whole point
 		// of this example is that the handler receives the event, so an exit
 		// code of 0 with no delivery would report success for a run in which
 		// nothing happened.
-		cancelWorker()
-		<-workerDone
-		return fmt.Errorf("no event reached the handler within 3s (30 poll cycles at the configured 100ms interval) -- the subscription is not working")
+		return errors.Join(fmt.Errorf("no event reached the handler within 3s (30 poll cycles at the configured 100ms interval) -- the subscription is not working"), stopWorker())
 	}
 
 	// Graceful shutdown: cancel ctx and wait for worker to drain.
-	cancelWorker()
-	if err := <-workerDone; err != nil {
+	if err := stopWorker(); err != nil {
 		return fmt.Errorf("worker: %w", err)
 	}
 	fmt.Println("worker drained, exiting")

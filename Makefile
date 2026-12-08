@@ -1,4 +1,4 @@
-.PHONY: build test test-clean-db test-short test-submodules test-r2-s3server test-e2e test-consumer vet lint sqlc sqlc-diff db db-docker openapi-check
+.PHONY: build check testtest-clean-db test-short test-submodules test-r2-s3server test-e2e test-consumer vet lint sqlc sqlc-diff db db-docker openapi-check
 
 build:
 	go build ./...
@@ -72,8 +72,25 @@ test-e2e:
 vet:
 	go vet ./...
 
-lint:
-	golangci-lint run
+# golangci-lint (errcheck + staticcheck only, .golangci.yml) analyses one Go
+# module per run, so it is invoked in every go.work module directory -- a
+# root-only run never reaches chains/evm or the anchors/r2 modules. The two
+# tagged reruns lint the files only those build tags compile (s3server's
+# real-S3 fixture, chains/evm's e2e suite). Mirrors go-verify.yml's lint job;
+# pin the same golangci-lint version locally (v2.15.x).
+LINT_MODULES := . chains/evm anchors/r2 anchors/r2/internal/s3test
+
+lint: vet
+	@set -e; for d in $(LINT_MODULES); do \
+		echo "golangci-lint: $$d"; (cd $$d && golangci-lint run ./...); \
+	done
+	cd anchors/r2 && golangci-lint run --build-tags=s3server ./...
+	cd chains/evm && golangci-lint run --build-tags=e2e ./...
+
+# Local equivalent of the delivery gate (which runs `make check` when it
+# exists): lint (vet + golangci-lint across every module) then the root and
+# submodule test suites against the shared local PostgreSQL.
+check: lint test test-submodules
 
 sqlc:
 	cd postgres && sqlc generate

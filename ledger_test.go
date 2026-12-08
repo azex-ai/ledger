@@ -322,7 +322,11 @@ func TestServiceWorker_AttestsAutomaticallyWhenAttestorConfigured(t *testing.T) 
 	go func() { workerDone <- worker.Run(workerCtx) }()
 	t.Cleanup(func() {
 		cancelWorker()
-		<-workerDone
+		// Not asserted: this test is about what the worker did while running, and a
+		// startup step racing the cancel may legitimately return context.Canceled.
+		if err := <-workerDone; err != nil {
+			t.Logf("worker.Run returned: %v", err)
+		}
 	})
 
 	require.Eventually(t, func() bool {
