@@ -37,7 +37,7 @@ type SparseSnapshotter interface {
 type LiveBalanceMerger interface {
 	// MergeWithLive returns snapshots for [startDate, endDate].  When endDate
 	// is today (or in the future) the entry for today is replaced by the
-	// current live balance from the checkpoint table.
+	// current checkpoint plus any unrolled journal entries.
 	MergeWithLive(ctx context.Context, holder int64, currencyUID string, startDate, endDate time.Time) ([]BalanceSnapshot, error)
 }
 

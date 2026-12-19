@@ -125,7 +125,7 @@ func (s *BookingStore) ensureBookingMatchesInput(ctx context.Context, q *sqlcgen
 		existing.CurrencyID != cur.ID ||
 		existing.ChannelName != input.ChannelName ||
 		!mustNumericToDecimal(existing.Amount).Equal(input.Amount) ||
-		!existing.ExpiresAt.Equal(input.ExpiresAt) ||
+		!existing.ExpiresAt.Equal(input.ExpiresAt.Truncate(time.Microsecond)) ||
 		// Compare metadata semantically, not by raw byte string: existing.Metadata
 		// is the RAW jsonb column value, which Postgres re-serializes in its own
 		// canonical form (keys ordered by length-then-lexicographic, ": " with a

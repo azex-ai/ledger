@@ -177,17 +177,17 @@ func (s *BookingStore) CreateBooking(ctx context.Context, input core.CreateBooki
 		ExpiresAt:        input.ExpiresAt,
 		Uid:              newUID(),
 	})
-	if err != nil {
-		existing, lookupErr := s.q.GetBookingByIdempotencyKey(ctx, input.IdempotencyKey)
-		if lookupErr == nil {
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A concurrent creator won. DO NOTHING keeps a caller-owned transaction
+		// usable and a new READ COMMITTED statement sees the winning row.
+		existing, err = s.q.GetBookingByIdempotencyKey(ctx, input.IdempotencyKey)
+		if err == nil {
 			return s.ensureBookingMatchesInput(ctx, s.q, existing, input)
 		}
-		var retErr error
-		if !errors.Is(lookupErr, pgx.ErrNoRows) {
-			retErr = fmt.Errorf("postgres: create booking: insert: %w (idempotency recheck: %v)", normalizeStoreError(err), lookupErr)
-		} else {
-			retErr = wrapStoreError("postgres: create booking", err)
-		}
+		err = fmt.Errorf("idempotency recheck: %w", err)
+	}
+	if err != nil {
+		retErr := wrapStoreError("postgres: create booking", err)
 		ledgerotel.RecordError(span, retErr)
 		return nil, retErr
 	}
@@ -331,6 +331,11 @@ func (s *BookingStore) transitionWithQueries(ctx context.Context, qtx *sqlcgen.Q
 				return nil, reuseErr
 			}
 			if reused != nil {
+				// Bind the second callback's key to this same event. A later
+				// retry must still resolve it after the lifecycle advances.
+				if err := s.recordBookingTransitionReceipt(ctx, qtx, op.ID, latestEvent.ID, input); err != nil {
+					return nil, err
+				}
 				replay = true
 				return reused, nil
 			}

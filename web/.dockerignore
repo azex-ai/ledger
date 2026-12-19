@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/.next
+**/coverage
+**/*.tsbuildinfo
+**/.env*
+**/*.pem
+**/.DS_Store
+**/npm-debug.log*

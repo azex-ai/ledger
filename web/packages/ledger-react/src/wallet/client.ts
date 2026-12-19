@@ -235,8 +235,23 @@ export function createWalletClient(config: WalletClientConfig) {
     listTransactions: (params: { cursor?: string; limit?: number }) =>
       request<WalletTransactionsPage>(`/holder/transactions${qs(params)}`),
 
-    listHolds: () =>
-      request<{ list: WalletHold[] }>("/holder/holds").then((d) => d.list),
+    // A currency's entire hold set can fall outside the newest page. Keep
+    // the array contract and one timeout for the whole read.
+    listHolds: async (): Promise<WalletHold[]> => {
+      const holds: WalletHold[] = [];
+      const seen = new Set<string>();
+      const signal = AbortSignal.timeout(15_000);
+      let cursor: string | undefined;
+      for (;;) {
+        const page: { list: WalletHold[]; next_cursor: string | null } =
+          await request(`/holder/holds${qs({ cursor, limit: 100 })}`, { signal });
+        holds.push(...page.list);
+        if (!page.next_cursor) return holds;
+        if (seen.has(page.next_cursor)) throw new Error("Repeated wallet holds cursor");
+        cursor = page.next_cursor;
+        seen.add(cursor);
+      }
+    },
 
     // 404s if the token-bound holder has none yet — use ensureDepositAddress
     // to issue one. The holder is never a request parameter, only the token.

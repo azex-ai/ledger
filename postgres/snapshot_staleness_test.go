@@ -103,6 +103,30 @@ func TestRollupAdapter_GetSnapshotBalances_BackdatedEntryInvalidatesCache(t *tes
 	require.NoError(t, err)
 	got := findBalance(after, holder, curID, wallet)
 	assert.True(t, got.Equal(decimal.NewFromInt(150)), "snapshot read must self-heal on a backdated entry: got %s, want 150", got)
+
+	// A snapshot job may have already read 100 when the backdated posting
+	// commits. It can then persist 100 *after* the posting. The timestamp
+	// of that write cannot prove that its input included the posting.
+	next := day.AddDate(0, 0, 1)
+	require.NoError(t, adapter.UpsertSnapshot(ctx, core.BalanceSnapshot{
+		AccountHolder: holder, CurrencyUID: curID, ClassificationUID: wallet, SnapshotDate: next, Balance: decimal.NewFromInt(100),
+	}))
+	after, err = adapter.GetSnapshotBalances(ctx, holder, curID, next)
+	require.NoError(t, err)
+	assert.Equal(t, "150", findBalance(after, holder, curID, wallet).String())
+	points, err := postgres.NewBalanceTrendsStore(pool, ledgerStore).GetBalanceTrends(ctx, core.BalanceTrendFilter{
+		AccountHolder: holder, CurrencyUID: curID, From: next, Until: next, ClassificationUID: wallet,
+	})
+	require.NoError(t, err)
+	require.Len(t, points, 1)
+	assert.Equal(t, "150", points[0].Balance.String())
+	assert.True(t, points[0].Inflow.IsZero())
+	history, err := postgres.NewQueryStore(pool).ListSnapshotsByDateRange(ctx, holder, curID, day, next)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	for _, snap := range history {
+		assert.Equal(t, "150", snap.Balance.String())
+	}
 }
 
 func findBalance(balances []core.Balance, holder int64, currencyUID, classificationUID string) decimal.Decimal {
@@ -208,6 +232,18 @@ func TestSnapshotSelfHeal_AllAsOfReadersAgree(t *testing.T) {
 		}
 	}
 	require.Len(t, truth, 2, "fixture must produce two holder dimensions as of day D")
+	// A corrected closing balance is also the opening balance of a later
+	// window, even if the next daily snapshot has not run yet.
+	for _, start := range []time.Time{day, cutoff} {
+		points, err := trends.GetBalanceTrends(ctx, core.BalanceTrendFilter{
+			AccountHolder: holder, CurrencyUID: curID, From: start, Until: now,
+		})
+		require.NoError(t, err)
+		require.Len(t, points, int(now.Sub(start)/(24*time.Hour))+1)
+		for _, point := range points {
+			assert.Equal(t, "220", point.Balance.String(), "date %s", point.Date)
+		}
+	}
 	assert.True(t, truth[wallet].Equal(decimal.NewFromInt(150)))
 	assert.True(t, truth[pending].Equal(decimal.NewFromInt(70)))
 

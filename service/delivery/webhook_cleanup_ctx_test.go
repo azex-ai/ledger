@@ -225,7 +225,7 @@ var pendingAttachedBookkeeping = map[string]map[string]bool{}
 
 // TestDeliveryBookkeeping_AlwaysUsesCleanupContext is the structural half.
 //
-// The behavioural pins above prove the four call sites that exist today are
+// The behavioural pins above prove the delivery paths are
 // detached. This one proves the NEXT one will be, which is the part a
 // per-branch test cannot do: the defect d-lock found (concurrency.md B-m2)
 // survived because the rule lived only in a doc comment, and
@@ -240,7 +240,7 @@ func TestDeliveryBookkeeping_AlwaysUsesCleanupContext(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 
-	found := 0
+	found := map[string]bool{}
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -280,7 +280,7 @@ func TestDeliveryBookkeeping_AlwaysUsesCleanupContext(t *testing.T) {
 			if !ok || !bookkeepingCalls[sel.Sel.Name] {
 				return true
 			}
-			found++
+			found[name+"."+sel.Sel.Name] = true
 
 			pos := fset.Position(call.Lparen)
 			arg, isIdent := call.Args[0].(*ast.Ident)
@@ -301,10 +301,14 @@ func TestDeliveryBookkeeping_AlwaysUsesCleanupContext(t *testing.T) {
 		})
 	}
 
-	// Today: webhook.go has four (MarkDelivered x2, RecordDeliveryStatus,
-	// MarkRetry) and local.go two (MarkDelivered, MarkRetry).
-	require.GreaterOrEqual(t, found, 6,
-		"the scan found only %d bookkeeping call sites; it must not report a clean run when it has stopped seeing them", found)
+	// Filtered and successfully sent events share one MarkDelivered call.
+	// Extra calls in one file cannot mask a missing method in another.
+	for _, want := range []string{
+		"webhook.go.MarkDelivered", "webhook.go.MarkRetry", "webhook.go.RecordDeliveryStatus",
+		"local.go.MarkDelivered", "local.go.MarkRetry",
+	} {
+		require.Contains(t, found, want, "the bookkeeping scan stopped seeing %s", want)
+	}
 }
 
 func ctxArgString(e ast.Expr) string {

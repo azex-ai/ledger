@@ -3,6 +3,13 @@ import type { LedgerQueryScope } from "../client/types";
 // Shared by hooks and server prefetch. Every key and invalidation prefix must
 // include the client's non-secret namespace; no unscoped fallback is provided.
 
+export type EntryFilters = { holder?: number; currency_uid?: string };
+
+// The entries endpoint accepts negative system holders, but never zero.
+export function hasEntryDimensions({ holder, currency_uid }: EntryFilters): boolean {
+  return holder !== undefined && holder !== 0 && !!currency_uid;
+}
+
 export const ledgerKeys = {
   all: (scope: LedgerQueryScope) => ["ledger", scope] as const,
 
@@ -13,8 +20,8 @@ export const ledgerKeys = {
   // Journals + entries
   journals: (scope: LedgerQueryScope, limit: number) => ["ledger", scope, "journals", limit] as const,
   journal: (scope: LedgerQueryScope, id: string) => ["ledger", scope, "journal", id] as const,
-  entries: (scope: LedgerQueryScope, params: { holder?: number; currency_uid?: string }) =>
-    ["ledger", scope, "entries", params] as const,
+  entries: (scope: LedgerQueryScope, params: EntryFilters, limit = 50) =>
+    ["ledger", scope, "entries", params, limit] as const,
 
   // Balances
   balances: (scope: LedgerQueryScope, holder: number, currency: string) => ["ledger", scope, "balances", holder, currency, "classifications"] as const,

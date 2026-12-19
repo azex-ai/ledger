@@ -186,31 +186,17 @@ func (d *WebhookDeliverer) ProcessBatch(ctx context.Context, batchSize int) (int
 
 	delivered := 0
 	for _, evt := range events {
-		if err := d.deliverEvent(ctx, evt, subs); err != nil {
+		if ok, err := d.deliverEvent(ctx, evt, subs); err != nil {
 			d.logger.Error("delivery: webhook: deliver event", "event_id", evt.InternalID, "error", err)
-		} else {
+		} else if ok {
 			delivered++
 		}
 	}
 	return delivered, nil
 }
 
-func (d *WebhookDeliverer) deliverEvent(ctx context.Context, evt PendingEvent, subs []WebhookSubscriber) error {
+func (d *WebhookDeliverer) deliverEvent(ctx context.Context, evt PendingEvent, subs []WebhookSubscriber) (bool, error) {
 	matched := d.matchSubscribers(evt, subs)
-	if len(matched) == 0 {
-		// Detached ctx: "a subscriber existed and its filter chose not to
-		// receive this event" is a completed delivery decision, so the
-		// outcome must be recorded even if the parent was cancelled between
-		// the poll and here. See cleanupContext.
-		markCtx, cancel := cleanupContext(ctx)
-		err := d.poller.MarkDelivered(markCtx, evt.InternalID, evt.ClaimToken)
-		cancel()
-		if err == nil {
-			d.metrics.EventDelivered()
-		}
-		return err
-	}
-
 	allOK := true
 	for _, sub := range matched {
 		statusCode, err := d.sendHTTP(ctx, evt, sub)
@@ -240,7 +226,7 @@ func (d *WebhookDeliverer) deliverEvent(ctx context.Context, evt PendingEvent, s
 	}
 
 	if allOK {
-		// Detached ctx: every matched subscriber has already been POSTed to.
+		// An empty match is also complete. Active subscribers filtered this event out.
 		// Dropping this mark redelivers events that all landed.
 		markCtx, cancel := cleanupContext(ctx)
 		err := d.poller.MarkDelivered(markCtx, evt.InternalID, evt.ClaimToken)
@@ -248,7 +234,7 @@ func (d *WebhookDeliverer) deliverEvent(ctx context.Context, evt PendingEvent, s
 		if err == nil {
 			d.metrics.EventDelivered()
 		}
-		return err
+		return err == nil, err
 	}
 
 	// At least one subscriber failed — schedule retry with exponential backoff.
@@ -264,7 +250,7 @@ func (d *WebhookDeliverer) deliverEvent(ctx context.Context, evt PendingEvent, s
 	// instead of reaching max_attempts.
 	markCtx, cancel := cleanupContext(ctx)
 	defer cancel()
-	return d.poller.MarkRetry(markCtx, evt.InternalID, evt.ClaimToken, time.Now().Add(retryDelay(evt.Attempts)))
+	return false, d.poller.MarkRetry(markCtx, evt.InternalID, evt.ClaimToken, time.Now().Add(retryDelay(evt.Attempts)))
 }
 
 func (d *WebhookDeliverer) matchSubscribers(evt PendingEvent, subs []WebhookSubscriber) []WebhookSubscriber {

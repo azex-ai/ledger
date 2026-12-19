@@ -109,57 +109,42 @@ func idempotencyHeaderAliasMiddleware(next http.Handler) http.Handler {
 			m = map[string]json.RawMessage{}
 		}
 
+		// Go's JSON decoder also accepts case variants of the field name.
+		// Match the same set here, before re-encoding can reorder aliases.
+		inject := key != "" && r.Method == http.MethodPost
+		var bodyKey string
 		for name, raw := range m {
 			if !strings.EqualFold(name, "idempotency_key") {
 				continue
 			}
 			var v string
-			if json.Unmarshal(raw, &v) == nil && core.IsSystemIdempotencyKey(v) {
-				httpx.Error(w, errReservedIdempotencyKey())
-				return
+			if json.Unmarshal(raw, &v) == nil && v != "" {
+				if core.IsSystemIdempotencyKey(v) {
+					httpx.Error(w, errReservedIdempotencyKey())
+					return
+				}
+				if (inject && v != key) || (bodyKey != "" && v != bodyKey) {
+					httpx.Error(w, httpx.ErrBadRequest("conflicting idempotency keys"))
+					return
+				}
+				bodyKey = v
+			}
+			if inject {
+				delete(m, name)
 			}
 		}
-
-		if key == "" || r.Method != http.MethodPost {
-			// No alias to apply.
+		if !inject {
 			passThrough()
 			return
 		}
 
-		// Always the top level (H-m10). This used to redirect the injection
-		// into a nested "params" object whenever the body happened to have
-		// one, for a template-execution shape that no longer exists:
-		// postTemplateRequest carries idempotency_key flat, and no route on
-		// this surface reads a nested params.idempotency_key. The branch was
-		// unconditional, so ANY body with a top-level object named "params"
-		// got the header buried where its handler does not look, and the
-		// request failed with "idempotency_key is required" -- a mine armed
-		// by a field-name collision. A future batch endpoint that genuinely
-		// nests the key gets an explicit per-route rule, not a guess from
-		// the body's shape.
-		target := m
-
-		var existing string
-		if raw, ok := target["idempotency_key"]; ok {
-			if err := json.Unmarshal(raw, &existing); err != nil {
-				// A non-string body value counts as absent and is replaced
-				// by the header, as the untyped type assertion did before.
-				existing = ""
-			}
+		// Only top-level keys are aliases. A nested params object is data.
+		encodedKey, err := json.Marshal(key)
+		if err != nil {
+			httpx.Error(w, httpx.ErrBadRequest("invalid Idempotency-Key header"))
+			return
 		}
-		if existing != "" {
-			if existing != key {
-				httpx.Error(w, httpx.ErrBadRequest("Idempotency-Key header and body idempotency_key disagree"))
-				return
-			}
-		} else {
-			encodedKey, err := json.Marshal(key)
-			if err != nil {
-				httpx.Error(w, httpx.ErrBadRequest("invalid Idempotency-Key header"))
-				return
-			}
-			target["idempotency_key"] = encodedKey
-		}
+		m["idempotency_key"] = encodedKey
 
 		// The rewrite re-emits the first JSON value only; any bytes after it
 		// are dropped. The handler's decoder never reads past the first

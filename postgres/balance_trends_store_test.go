@@ -140,6 +140,97 @@ func TestBalanceTrends_GapFill(t *testing.T) {
 		"nothing left the wallet, so outflow must be 0, got %s", points[4].Outflow)
 }
 
+func TestBalanceTrends_CurrencyTotalAcrossClassifications(t *testing.T) {
+	pool := postgrestest.SetupDB(t)
+	ctx := t.Context()
+	store := postgres.NewLedgerStore(pool)
+	trends := postgres.NewBalanceTrendsStore(pool, store)
+	adapter := postgres.NewRollupAdapter(pool)
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	day := today.AddDate(0, 0, -3)
+	points := postgrestest.SeedCurrency(t, pool, "POINTS", "Points")
+	credits := postgrestest.SeedCurrency(t, pool, "CREDITS", "Credits")
+	wallet := postgrestest.SeedClassificationWithRole(t, pool, "wallet", "Wallet", "debit", false, "available")
+	locked := postgrestest.SeedClassificationWithRole(t, pool, "locked", "Locked", "credit", false, "locked")
+	contra := postgrestest.SeedClassification(t, pool, "issued", "Issued", "credit", true)
+	jt := postgrestest.SeedJournalType(t, pool, "issue", "Issue")
+	post := func(currency string, date time.Time) {
+		t.Helper()
+		_, err := store.PostJournal(ctx, core.JournalInput{
+			JournalTypeUID: jt, IdempotencyKey: postgrestest.UniqueKey("issue"), EffectiveAt: date,
+			Entries: []core.EntryInput{
+				{AccountHolder: 42, CurrencyUID: currency, ClassificationUID: wallet, EntryType: core.EntryTypeDebit, Amount: decimal.NewFromInt(10)},
+				{AccountHolder: 42, CurrencyUID: currency, ClassificationUID: locked, EntryType: core.EntryTypeCredit, Amount: decimal.NewFromInt(3)},
+				{AccountHolder: -42, CurrencyUID: currency, ClassificationUID: contra, EntryType: core.EntryTypeCredit, Amount: decimal.NewFromInt(7)},
+			},
+		})
+		require.NoError(t, err)
+	}
+	post(points, day.Add(23*time.Hour))
+	post(credits, day)
+	for class, amount := range map[string]int64{wallet: 10, locked: 3} {
+		require.NoError(t, adapter.UpsertSnapshot(ctx, core.BalanceSnapshot{
+			AccountHolder: 42, CurrencyUID: points, ClassificationUID: class, SnapshotDate: day, Balance: decimal.NewFromInt(amount),
+		}))
+	}
+	post(points, day.Add(24*time.Hour))
+	filter := core.BalanceTrendFilter{AccountHolder: 42, CurrencyUID: points, From: day, Until: today}
+	rows, err := trends.GetBalanceTrends(ctx, filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 4)
+	for i, want := range []string{"13", "26", "26", "26"} {
+		assert.Equal(t, day.AddDate(0, 0, i), rows[i].Date)
+		assert.Equal(t, want, rows[i].Balance.String())
+		assert.Equal(t, []string{"13", "13", "0", "0"}[i], rows[i].Inflow.String())
+		assert.True(t, rows[i].Outflow.IsZero())
+	}
+	filter.From = day.Add(23 * time.Hour).In(time.FixedZone("SGT", 8*3600))
+	filter.Until = filter.From
+	rows, err = trends.GetBalanceTrends(ctx, filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, day, rows[0].Date)
+	assert.Equal(t, "13", rows[0].Balance.String())
+
+	// Only the wallet changes. The sparse snapshot writer skips locked.
+	// The window starts after the last stored value for that classification.
+	next := day.AddDate(0, 0, 2)
+	_, err = store.PostJournal(ctx, core.JournalInput{
+		JournalTypeUID: jt, IdempotencyKey: postgrestest.UniqueKey("wallet-only"), EffectiveAt: next,
+		Entries: []core.EntryInput{
+			{AccountHolder: 42, CurrencyUID: points, ClassificationUID: wallet, EntryType: core.EntryTypeDebit, Amount: decimal.NewFromInt(5)},
+			{AccountHolder: -42, CurrencyUID: points, ClassificationUID: contra, EntryType: core.EntryTypeCredit, Amount: decimal.NewFromInt(5)},
+		},
+	})
+	require.NoError(t, err)
+	sparse := postgres.NewSnapshotExtraStore(pool)
+	for _, snap := range []struct {
+		date    time.Time
+		class   string
+		balance int64
+		written bool
+	}{
+		{day.AddDate(0, 0, 1), locked, 6, true},
+		{next, wallet, 25, true},
+		{next, locked, 6, false},
+	} {
+		written, err := sparse.UpsertSnapshotSparse(ctx, core.BalanceSnapshot{
+			AccountHolder: 42, CurrencyUID: points, ClassificationUID: snap.class, SnapshotDate: snap.date, Balance: decimal.NewFromInt(snap.balance),
+		})
+		require.NoError(t, err)
+		require.Equal(t, snap.written, written)
+	}
+	filter.From, filter.Until = next, next
+	rows, err = trends.GetBalanceTrends(ctx, filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "31", rows[0].Balance.String())
+	assert.Equal(t, "5", rows[0].Inflow.String())
+	snapshots, err := adapter.GetSnapshotBalances(ctx, 42, points, next)
+	require.NoError(t, err)
+	assert.Equal(t, "6", findBalance(snapshots, 42, points, locked).String())
+}
+
 func TestBalanceTrends_NoSnapshots(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
@@ -185,5 +276,5 @@ func TestBalanceTrends_UntilBeforeFrom(t *testing.T) {
 		From:          time.Now(),
 		Until:         time.Now().AddDate(0, 0, -1), // until before from
 	})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, core.ErrInvalidInput)
 }

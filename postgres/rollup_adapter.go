@@ -425,172 +425,39 @@ func (a *RollupAdapter) UpsertSnapshot(ctx context.Context, snap core.BalanceSna
 		AccountHolder:    snap.AccountHolder,
 		CurrencyID:       cur.ID,
 		ClassificationID: cls.ID,
-		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate, Valid: true},
+		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate.UTC(), Valid: true},
 		Balance:          decimalToNumeric(snap.Balance),
 	})
 }
 
-// GetSnapshotBalances reads the stored balance_snapshots row for (holder,
-// currency, date). A snapshot is computed once, from whatever entries
-// existed at that moment (service/snapshot.go's CreateDailySnapshot); nothing
-// re-triggers it when a later write retroactively backdates (effective_at
-// earlier than the snapshot's own creation) into an already-snapshotted
-// business date. So before trusting a cached row, it is checked against
-// journal_entries for exactly that condition and recomputed live -- bypassing
-// the stale cache -- when found stale. See
-// docs/audits/2026-08-25-financial-engineering/financial-correctness.md
-// Major #2 ("effective_at 回溯记账不会让已写入的历史快照失效").
+// GetSnapshotBalances returns the closing positions for a UTC day. Unchanged
+// classifications may have no stored row on that day. Computing the opening
+// and the day's changes in one statement also covers postings that committed
+// between a snapshot worker's read and its eventual write.
 func (a *RollupAdapter) GetSnapshotBalances(ctx context.Context, holder int64, currencyUID string, date time.Time) ([]core.Balance, error) {
 	cur, err := a.dims.currencyByUIDOrErr(ctx, a.q, currencyUID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := a.q.GetSnapshotBalances(ctx, sqlcgen.GetSnapshotBalancesParams{
-		AccountHolder: holder,
-		CurrencyID:    cur.ID,
-		SnapshotDate:  pgtype.Date{Time: date, Valid: true},
-	})
+	rows, err := balanceHistory(ctx, a.q, holder, cur.ID, 0, date, date)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: get snapshot balances: %w", err)
 	}
-
-	// Exclusive upper bound matching CreateDailySnapshot's own cutoff
-	// (service/snapshot.go: cutoff = snapshotDate.AddDate(0, 0, 1)):
-	// "as of the end of `date`" == effective_at < date+1.
-	cutoff := date.AddDate(0, 0, 1)
-
-	if len(rows) == 0 {
-		return []core.Balance{}, nil
-	}
-
-	// Staleness is decided for the whole (holder, currency) at once, against
-	// the OLDEST snapshot row of the date, rather than row by row.
-	//
-	// The row-by-row version could only ever ask "was this cached row
-	// overtaken", which is unanswerable for a dimension that has no cached
-	// row at all -- and backdating a journal into an already-snapshotted date
-	// can introduce a classification that did not exist when the snapshot
-	// ran. Measured: a backdated write that raised main_wallet from 100 to
-	// 150 and opened a pending position of 70 produced the corrected 150 and
-	// no pending row whatsoever. A missing dimension is worse than a wrong
-	// number: an as-of position short by 70 looks exactly like a position
-	// that was never taken. Sparse snapshots (snapshot_extra_store.go writes
-	// no row when a balance did not move) make "no row" routine, so this is
-	// the common shape rather than an edge (audit A-M5).
-	oldestSnapshotAt := rows[0].CreatedAt
-	for _, r := range rows[1:] {
-		if r.CreatedAt.Before(oldestSnapshotAt) {
-			oldestSnapshotAt = r.CreatedAt
-		}
-	}
-	stale, err := a.snapshotIsStale(ctx, holder, cur.ID, cutoff, oldestSnapshotAt)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: get snapshot balances: staleness check: %w", err)
-	}
-
-	if !stale {
-		result := make([]core.Balance, len(rows))
-		for i, r := range rows {
-			cls, err := a.dims.classByIDOrErr(ctx, a.q, r.ClassificationID)
-			if err != nil {
-				return nil, err
-			}
-			result[i] = core.Balance{
-				AccountHolder:     r.AccountHolder,
-				CurrencyUID:       currencyUID,
-				ClassificationUID: cls.UID,
-				Balance:           mustNumericToDecimal(r.Balance),
-			}
-		}
-		return result, nil
-	}
-
-	// Full outer join of the cached dimension set against the live one:
-	// cached-but-no-longer-live reads zero, live-but-not-cached is added.
-	live, err := a.liveBalancesByClassificationAt(ctx, holder, cur.ID, cutoff)
-	if err != nil {
-		return nil, err
-	}
-
-	classificationIDs := make([]int64, 0, len(rows)+len(live))
-	seen := make(map[int64]struct{}, len(rows)+len(live))
-	for _, r := range rows {
-		if _, ok := seen[r.ClassificationID]; ok {
-			continue
-		}
-		seen[r.ClassificationID] = struct{}{}
-		classificationIDs = append(classificationIDs, r.ClassificationID)
-	}
-	extra := make([]int64, 0, len(live))
-	for id := range live {
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		extra = append(extra, id)
-	}
-	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
-	classificationIDs = append(classificationIDs, extra...)
-
-	result := make([]core.Balance, 0, len(classificationIDs))
-	for _, id := range classificationIDs {
-		cls, err := a.dims.classByIDOrErr(ctx, a.q, id)
+	result := make([]core.Balance, 0, len(rows))
+	for _, row := range rows {
+		cls, err := a.dims.classByIDOrErr(ctx, a.q, row.ClassificationID)
 		if err != nil {
 			return nil, err
 		}
+		balance, err := numericToDecimal(row.Balance)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: get snapshot balances: %w", err)
+		}
 		result = append(result, core.Balance{
-			AccountHolder:     holder,
-			CurrencyUID:       currencyUID,
-			ClassificationUID: cls.UID,
-			Balance:           live[id], // zero value when the dimension no longer has entries as of cutoff
+			AccountHolder: holder, CurrencyUID: currencyUID, ClassificationUID: cls.UID, Balance: balance,
 		})
 	}
 	return result, nil
-}
-
-// snapshotIsStale reports whether ANY journal_entries write for this
-// (holder, currency), backdated (effective_at < cutoff) into the snapshotted
-// window, landed after the date's snapshot was written -- i.e. after a value
-// that could not have included it. Deliberately dimension-agnostic; see
-// GetSnapshotBalances for why a per-dimension test cannot see a dimension
-// that the backdated write itself created.
-func (a *RollupAdapter) snapshotIsStale(ctx context.Context, holder, currencyID int64, cutoff, snapshotCreatedAt time.Time) (bool, error) {
-	raw, err := a.q.GetMaxEntryCreatedAtForHolderCurrencyBefore(ctx, sqlcgen.GetMaxEntryCreatedAtForHolderCurrencyBeforeParams{
-		AccountHolder: holder,
-		CurrencyID:    currencyID,
-		EffectiveAt:   cutoff,
-	})
-	if err != nil {
-		return false, err
-	}
-	maxCreatedAt, err := anyToTime(raw)
-	if err != nil {
-		return false, err
-	}
-	return maxCreatedAt.After(snapshotCreatedAt), nil
-}
-
-// liveBalancesByClassificationAt recomputes every classification's balance
-// for one (holder, currency) as of cutoff directly from journal_entries,
-// bypassing the balance_snapshots cache entirely. Reuses ListBalancesAt's
-// query (the normal_side/entry_type sign convention already implemented
-// there) instead of re-implementing it a third time in this file -- the
-// audit that found this bug separately flagged 17 independent copies of that
-// exact convention as its own Minor; this fix must not add an 18th.
-func (a *RollupAdapter) liveBalancesByClassificationAt(ctx context.Context, holder, currencyID int64, cutoff time.Time) (map[int64]decimal.Decimal, error) {
-	rows, err := a.q.ListBalancesAtForHolderCurrency(ctx, sqlcgen.ListBalancesAtForHolderCurrencyParams{
-		AccountHolder: holder,
-		CurrencyID:    currencyID,
-		EffectiveAt:   cutoff,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("postgres: get snapshot balances: live recompute: %w", err)
-	}
-	out := make(map[int64]decimal.Decimal, len(rows))
-	for _, row := range rows {
-		out[row.ClassificationID] = mustNumericToDecimal(row.Balance)
-	}
-	return out, nil
 }
 
 // --- CheckpointAggregator ---

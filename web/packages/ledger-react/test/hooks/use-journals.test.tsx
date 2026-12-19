@@ -61,7 +61,15 @@ describe("use-journals", () => {
     expect(qc.getQueryCache().find({ queryKey: ["ledger", testQueryScope, "journal", "uid-7"] })).toBeDefined();
   });
 
-  test("useEntries keys ['ledger','entries',params]", async () => {
+  test("useEntries waits for a currency even when the holder is known", () => {
+    const { result } = renderHook(() => useEntries({ holder: 42 }), {
+      wrapper: wrapperWith(new QueryClient()),
+    });
+    expect(result.current.isDisabled).toBe(true);
+    expect(result.current.fetchStatus).toBe("idle");
+  });
+
+  test("useEntries isolates page sizes for the same account and currency", async () => {
     const qc = new QueryClient();
     server.use(
       http.get(`${BASE}/api/v1/entries`, () =>
@@ -72,14 +80,13 @@ describe("use-journals", () => {
         }),
       ),
     );
-    const params = { holder: 42 };
-    const { result } = renderHook(() => useEntries(params), {
+    const params = { holder: -42, currency_uid: "points" };
+    const { result } = renderHook(() => [useEntries(params, 10), useEntries(params, 50)], {
       wrapper: wrapperWith(qc),
     });
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(
-      qc.getQueryCache().find({ queryKey: ["ledger", testQueryScope, "entries", params] }),
-    ).toBeDefined();
+    await waitFor(() => expect(result.current.every((q) => q.isSuccess)).toBe(true));
+    const prefix = ["ledger", testQueryScope, "entries", params];
+    expect(qc.getQueryCache().findAll({ queryKey: prefix })).toHaveLength(2);
   });
 
   test("usePostJournal invalidates ledger keys", async () => {

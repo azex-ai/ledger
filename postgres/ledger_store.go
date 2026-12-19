@@ -170,8 +170,12 @@ func sortedUniquePairs(pairs []balancePair) []balancePair {
 func acquireBalanceLocks(ctx context.Context, q *sqlcgen.Queries, pairs []balancePair) error {
 	for _, p := range pairs {
 		key := fmt.Sprintf("balance:%d:%d", p.holder, p.currencyID)
-		if err := q.AcquireBalanceLock(ctx, key); err != nil {
+		locked, err := q.AcquireBalanceLock(ctx, key)
+		if err != nil {
 			return fmt.Errorf("postgres: post journal: advisory lock (%d,%d): %w", p.holder, p.currencyID, normalizeStoreError(err))
+		}
+		if locked != 1 {
+			return fmt.Errorf("postgres: balance writes require READ COMMITTED isolation: %w", core.ErrInvalidInput)
 		}
 	}
 	return nil
@@ -818,17 +822,13 @@ func (s *LedgerStore) executeTemplateBatchWithQueries(ctx context.Context, q *sq
 // reasons, hence different idempotency keys) and a 200% reversal. In tx
 // mode (store bound via WithDB) it participates in the caller's transaction.
 //
-// Pool mode with an Attestor configured additionally pre-authorizes the
-// reversal via AuthorizeReversal(num=1, den=1), strictly before pool.Begin
-// (board #15, W2-T1). AuthorizeReversal's own idempotencyKey parameter is
-// fed exactly this method's derived expectedKey (below) so the signed
-// intent and the eventual post agree on which journal row an idempotent
-// replay would find.
+// With an Attestor, prepareReversal resolves retries and pre-authorizes
+// new reversals outside the transaction using the same key as the post.
 func (s *LedgerStore) ReverseJournal(ctx context.Context, journalUID string, reason string) (*core.Journal, error) {
 	// The derived idempotency key stays keyed on the journal's uid so it is
 	// stable across replays and never mentions the internal id. Computed
 	// here (not inside reverseJournalWithQueries) so the pool-mode branch
-	// below can pass the identical string into AuthorizeReversal before any
+	// below can pass the identical string into prepareReversal before any
 	// transaction opens.
 	expectedKey := fmt.Sprintf(core.IdempotencyPrefixReversal+"%s:%s", journalUID, reason)
 
@@ -839,9 +839,12 @@ func (s *LedgerStore) ReverseJournal(ctx context.Context, journalUID string, rea
 	var preAuth *core.AuthorizedJournal
 	fallback := journalAuth{status: core.AuthStatusUnsignedNoAttestor}
 	if s.attestor != nil {
-		authorized, err := s.AuthorizeReversal(ctx, journalUID, 1, 1, reason, expectedKey)
+		authorized, replay, err := s.prepareReversal(ctx, journalUID, 1, 1, reason, expectedKey, map[string]string{"reason": reason})
 		if err != nil {
 			return nil, fmt.Errorf("postgres: reverse journal: %w", err)
+		}
+		if replay != nil {
+			return replay, nil
 		}
 		preAuth = &authorized
 	}
@@ -905,7 +908,7 @@ func (s *LedgerStore) reverseJournalWithQueries(ctx context.Context, q *sqlcgen.
 		// already reversed, so it is rejected regardless of reason text.
 		for _, r := range existingReversals {
 			if r.IdempotencyKey == expectedKey {
-				return journalFromRow(ctx, s.dims, q, r)
+				return s.matchReversal(ctx, q, r, journalID, map[string]string{"reason": reason})
 			}
 		}
 		return nil, fmt.Errorf(
@@ -1676,7 +1679,12 @@ func (s *LedgerStore) BatchGetBalances(ctx context.Context, holderIDs []int64, c
 
 func (s *LedgerStore) computedBalances(ctx context.Context, holderIDs []int64, currencyID int64, currencyUID string) (map[int64][]core.Balance, error) {
 	result := make(map[int64][]core.Balance, len(holderIDs))
+	unique := make([]int64, 0, len(holderIDs))
 	for _, holder := range holderIDs {
+		if _, seen := result[holder]; seen {
+			continue
+		}
+		unique = append(unique, holder)
 		result[holder] = []core.Balance{}
 	}
 	if len(holderIDs) == 0 {
@@ -1695,7 +1703,7 @@ func (s *LedgerStore) computedBalances(ctx context.Context, holderIDs []int64, c
 
 	rows, err := q.ListComputedBalancesForHolders(ctx, sqlcgen.ListComputedBalancesForHoldersParams{
 		CurrencyID: currencyID,
-		HolderIds:  holderIDs,
+		HolderIds:  unique,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query computed balances: %w", err)

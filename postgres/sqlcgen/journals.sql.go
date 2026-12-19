@@ -12,8 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const acquireBalanceLock = `-- name: AcquireBalanceLock :exec
+const acquireBalanceLock = `-- name: AcquireBalanceLock :execrows
 SELECT pg_advisory_xact_lock(hashtextextended('bal:' || $1::text, 0))
+WHERE current_setting('transaction_isolation') IN ('read committed', 'read uncommitted')
 `
 
 // Take a transaction-scoped advisory lock keyed on (holder, currency_id) so
@@ -90,9 +91,15 @@ SELECT pg_advisory_xact_lock(hashtextextended('bal:' || $1::text, 0))
 // installs the ledger schema INTO the cluster's `postgres` maintenance
 // database (nothing prevents it), the migration key and these keys do share
 // one 64-bit space, and this reasoning has to be redone.
-func (q *Queries) AcquireBalanceLock(ctx context.Context, key string) error {
-	_, err := q.db.Exec(ctx, acquireBalanceLock, key)
-	return err
+// A transaction-wide snapshot may predate a competing commit, even after
+// we acquire its lock. Only statement snapshots can refresh on the next
+// balance read. PostgreSQL implements READ UNCOMMITTED as READ COMMITTED.
+func (q *Queries) AcquireBalanceLock(ctx context.Context, key string) (int64, error) {
+	result, err := q.db.Exec(ctx, acquireBalanceLock, key)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const acquireIdempotencyLock = `-- name: AcquireIdempotencyLock :exec

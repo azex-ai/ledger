@@ -16,7 +16,32 @@ below note which artifact a change affects.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Go modules require 1.26.12. The workspace prefers 1.27.5. Rebuild host
+  binaries with the patched toolchain.
+- Balance-locking writes require statement-level snapshots. Use
+  `pgx.ReadCommitted` for these writes. See [upgrade notes](docs/BREAKING.md).
+- HTTP requests reject conflicting idempotency key aliases and out-of-range
+  token or reservation durations. A zero reservation TTL retains the
+  15-minute default.
+
+### Fixed
+
+- Preserve bookings without deadlines and replay concurrent creates, repeated
+  callbacks and signed full or partial refunds.
+- Keep duplicate batch lookup keys from multiplying balances. Correct daily
+  totals across sparse classifications, late postings and pending rollups.
+- Exclude webhook retries from successful delivery counts. Report worker
+  errors during example shutdown.
+- `@azex/ledger-react` follows hold cursors, keeps pagination available after
+  an empty net movement page, and scopes entry caches by holder, currency and
+  page size.
+- The dashboard image installs and builds the local SDK workspace before
+  bundling Next.js. The npm lockfile includes patched runtime and build tools.
+
+See the [multi-currency audit](docs/audits/2026-12-19-ledger/README.md)
+for reproduction steps and integration guidance.
 
 ## [0.7.0] — 2026-11-26
 

@@ -31,7 +31,57 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ## [Unreleased]
 
-Nothing yet.
+### Go modules and workspace
+
+Update host modules and outer workspaces to Go 1.26.12 or newer. On Go 1.27,
+use at least 1.27.5 and rebuild the host executable. The repository's
+`go.work` recommends Go 1.27.5. Consumers who import a module directly use
+their own toolchain settings.
+
+### Service.RunInTxWithOptions
+
+Balance-locking writes now require statement-level snapshots. Hosts using
+`Service.RunInTxWithOptions` or a pool default of `REPEATABLE READ` or
+`SERIALIZABLE` must select `pgx.ReadCommitted` for these writes. A transaction
+snapshot can predate an already committed reservation or account freeze,
+even after the lock wait. The ledger returns `core.ErrInvalidInput` before
+such a write. Read-only transactions can keep their previous isolation.
+
+### GetSnapshotBalance and GetBalanceTrends
+
+Use the UTC business date. Point-in-time reads include unchanged positions
+on days when sparse storage skipped their rows. Range queries for stored
+snapshots still return just the dates and classifications the worker wrote.
+Journal activity corrects stale values on those dates. Use the balance
+breakdown for spending decisions.
+
+### POST /reservations and POST /holder-tokens
+
+Send whole seconds. Omit the duration or send zero to use the default.
+Negative or overflowing durations return HTTP 400. An explicit token
+lifetime must fit the configured maximum.
+
+### HTTP idempotency keys
+
+Send one `Idempotency-Key` header or one `idempotency_key` in the body.
+If both are present, use identical values. Conflicting nonempty values,
+including case variants of the field name, return HTTP 400.
+
+### useEntries and prefetchEntries
+
+Pass a nonzero holder and a currency UID. Queries with incomplete filters
+stay disabled. Use the same page size on the server and client for hydration.
+
+### Generated PostgreSQL queries
+
+Applications using the supported Go facade need no generated-code changes.
+Direct users of `sqlcgen.Queries.AcquireBalanceLock` must check the affected
+row count. The internal queries `GetBalanceTrendGapFill`,
+`GetBalanceAtForTrendDimension`, `ListBalanceTrendSnapshotStaleness`,
+`GetMaxEntryCreatedAtForDimensionBefore`, `GetMaxEntryCreatedAtForHolderCurrencyBefore`,
+`GetSnapshotBalances`, `ListBalancesAtForHolderCurrency` and
+`ListSnapshotsByDateRange` have been consolidated into `ListBalanceHistory`.
+Use the public snapshot and trend readers to obtain balances.
 
 ## [0.7.0] — 2026-11-26
 

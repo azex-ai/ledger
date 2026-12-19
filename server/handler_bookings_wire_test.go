@@ -19,7 +19,7 @@ import (
 // path (chi router + httpx's encoder, not encoding/json on the struct) so it
 // covers the encoder the wire actually uses.
 //
-// A booking created without an expiry stores 'epoch' and reads back as the
+// A booking created without an expiry reads back as the
 // zero time. bookingResponse.ExpiresAt used to be a plain string left at ""
 // in that case, while docs/openapi.yaml declared `format: date-time` and
 // listed it in `required` -- so the ordinary path of an unexpiring booking
@@ -49,7 +49,7 @@ func TestBookingWire_NoExpiryEmitsNull(t *testing.T) {
 // expiry the wire value is an RFC3339 instant with a Z offset (api-contract
 // §5), not a local-zone rendering.
 func TestBookingWire_ExpiryEmitsRFC3339UTC(t *testing.T) {
-	expires := time.Date(2026, 9, 2, 12, 0, 0, 0, time.FixedZone("SGT", 8*3600))
+	expires := time.Date(2026, 9, 2, 12, 0, 0, 123456000, time.FixedZone("SGT", 8*3600))
 	srv := newTestServerWith(func(o *testServerOpts) {
 		o.bookingReader = &mockBookingReader{
 			getFn: func(_ context.Context, uid string) (*core.Booking, error) {
@@ -70,7 +70,7 @@ func TestBookingWire_ExpiryEmitsRFC3339UTC(t *testing.T) {
 	data := parseEnvelope(t, w.Body.Bytes())
 	got, ok := data["expires_at"].(string)
 	require.True(t, ok, "expires_at should be a string when the booking expires, got %#v", data["expires_at"])
-	assert.Equal(t, "2026-09-02T04:00:00Z", got)
+	assert.Equal(t, "2026-09-02T04:00:00.123456Z", got)
 	assert.True(t, strings.HasSuffix(got, "Z"), "timestamps cross this API as UTC")
 }
 

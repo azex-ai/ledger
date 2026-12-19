@@ -42,13 +42,14 @@ server-held key.
 
 ## Getting Started
 
-This repository ships no server binary: bring your own host application, or
-run `examples/fullstack/backend` against a local PostgreSQL (`make db` from the
-repo root creates its database on the machine's shared instance, no container).
-Then:
+Use Node 22.22.2+ on the 22.x line or Node 24.15+ on the 24.x line.
+Connect your host application or run `examples/fullstack/backend` against
+the local PostgreSQL database. From `web/`, install both workspaces and build
+the SDK before starting Next.js.
 
 ```bash
-npm install
+npm ci
+npm run -w @azex/ledger-react build
 npm run dev
 ```
 

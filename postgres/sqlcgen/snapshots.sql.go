@@ -76,45 +76,6 @@ func (q *Queries) GetLatestSnapshotBefore(ctx context.Context, arg GetLatestSnap
 	return i, err
 }
 
-const getSnapshotBalances = `-- name: GetSnapshotBalances :many
-SELECT account_holder, currency_id, classification_id, snapshot_date, balance, created_at
-FROM balance_snapshots
-WHERE account_holder = $1 AND currency_id = $2 AND snapshot_date = $3
-`
-
-type GetSnapshotBalancesParams struct {
-	AccountHolder int64       `json:"account_holder"`
-	CurrencyID    int64       `json:"currency_id"`
-	SnapshotDate  pgtype.Date `json:"snapshot_date"`
-}
-
-func (q *Queries) GetSnapshotBalances(ctx context.Context, arg GetSnapshotBalancesParams) ([]BalanceSnapshot, error) {
-	rows, err := q.db.Query(ctx, getSnapshotBalances, arg.AccountHolder, arg.CurrencyID, arg.SnapshotDate)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []BalanceSnapshot{}
-	for rows.Next() {
-		var i BalanceSnapshot
-		if err := rows.Scan(
-			&i.AccountHolder,
-			&i.CurrencyID,
-			&i.ClassificationID,
-			&i.SnapshotDate,
-			&i.Balance,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getSystemRollups = `-- name: GetSystemRollups :many
 SELECT currency_id, classification_id, total_balance, updated_at
 FROM system_rollups ORDER BY currency_id, classification_id
@@ -169,53 +130,6 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.Balance,
 	)
 	return err
-}
-
-const listSnapshotsByDateRange = `-- name: ListSnapshotsByDateRange :many
-SELECT account_holder, currency_id, classification_id, snapshot_date, balance, created_at
-FROM balance_snapshots
-WHERE account_holder = $1 AND currency_id = $2
-  AND snapshot_date BETWEEN $3 AND $4
-ORDER BY snapshot_date
-`
-
-type ListSnapshotsByDateRangeParams struct {
-	AccountHolder int64       `json:"account_holder"`
-	CurrencyID    int64       `json:"currency_id"`
-	StartDate     pgtype.Date `json:"start_date"`
-	EndDate       pgtype.Date `json:"end_date"`
-}
-
-func (q *Queries) ListSnapshotsByDateRange(ctx context.Context, arg ListSnapshotsByDateRangeParams) ([]BalanceSnapshot, error) {
-	rows, err := q.db.Query(ctx, listSnapshotsByDateRange,
-		arg.AccountHolder,
-		arg.CurrencyID,
-		arg.StartDate,
-		arg.EndDate,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []BalanceSnapshot{}
-	for rows.Next() {
-		var i BalanceSnapshot
-		if err := rows.Scan(
-			&i.AccountHolder,
-			&i.CurrencyID,
-			&i.ClassificationID,
-			&i.SnapshotDate,
-			&i.Balance,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const upsertSystemRollup = `-- name: UpsertSystemRollup :exec

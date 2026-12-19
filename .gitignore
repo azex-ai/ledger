@@ -1,5 +1,6 @@
 .worktrees/
 /ledgerd
+/embed
 .next/
 .codegraph/
 examples/fullstack/backend/backend

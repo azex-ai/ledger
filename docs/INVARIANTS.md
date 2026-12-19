@@ -819,25 +819,21 @@ caller could schedule a journal into the future, those reports would silently
 misattribute or hide postings. See
 `docs/plans/2026-07-02-financial-core-hardening-design.md` §1.
 
-**As-of reads self-heal against retroactive posting (added 2026-08-26)**:
-`ListBalancesAt` itself always reads live from `journal_entries` and was
-never affected by this. But `balance_snapshots` is a cache of `ListBalancesAt`
-computed once (`service.SnapshotService.CreateDailySnapshot`), and nothing
-re-triggered that computation when a later write retroactively backdated
-(`effective_at` earlier than the snapshot's own `created_at`) into an
-already-snapshotted business date — the cached row stayed wrong forever, even
-though the live query was always correct (see
-`docs/audits/2026-08-25-financial-engineering/financial-correctness.md`
-Major #2, "effective_at 回溯记账不会让已写入的历史快照失效"). Fixed at the
-read boundary: `postgres.RollupAdapter.GetSnapshotBalances` now checks each
-cached row against `journal_entries` for exactly that condition
-(`GetMaxEntryCreatedAtForDimensionBefore` in
-`postgres/sql/queries/checkpoints.sql`) and recomputes live from
-`ListBalancesAt` when a row is found stale, instead of trusting the cache
-unconditionally. `service/snapshot.go`'s write path is unchanged — this is a
-read-time self-heal, not a write-time invalidation, so a snapshot row can
-still be numerically wrong in storage; only reads through
-`GetSnapshotBalances` are guaranteed correct.
+**As-of reads account for retroactive posting.** A snapshot worker can read
+a position, miss a concurrent posting and write its old result after the
+posting commits. Comparing creation timestamps cannot establish visibility.
+Daily snapshots are sparse, so an unchanged classification may also have no
+row on a given date.
+
+`ListBalanceHistory` in `postgres/sql/queries/balance_trends.sql` handles each
+classification separately. Snapshots before the first retained journal entry
+supply the opening position. Subsequent changes come from journal entries
+grouped by UTC effective date. Only changes inside the requested window
+count as inflow or outflow. The date-range snapshot API preserves the stored
+set of dates and classifications, with balances recalculated at read time.
+For an exact historical audit, retain the journal partitions covering the
+review period and the opening position. A sparse snapshot alone cannot
+recover all the individual movements of a detached partition.
 
 **Enforced by**:
 - `core.JournalInput.Validate` rejects `effective_at` beyond the future
@@ -848,9 +844,9 @@ still be numerically wrong in storage; only reads through
 - Reversal journals (`postgres.LedgerStore.ReverseJournal`) never copy the
   original journal's `effective_at` — they always default to "now" (open
   period), which is the standard close-then-correct pattern (see I-15).
-- `postgres.RollupAdapter.GetSnapshotBalances`'s staleness check and live
-  recompute (see above), and `postgres.RollupAdapter.ListBalancesAt`, the
-  as-of read this staleness check falls back to.
+- `postgres.RollupAdapter.GetSnapshotBalances`, `postgres.BalanceTrendsStore.GetBalanceTrends`
+  and `postgres.QueryStore.ListSnapshotsByDateRange` use the same historical
+  changes. `postgres.RollupAdapter.ListBalancesAt` independently reads entries.
 
 **Pinned by**:
 - `core.TestJournalInput_Validate_EffectiveAt_Zero_OK`,
@@ -865,6 +861,11 @@ still be numerically wrong in storage; only reads through
 - `postgres.TestRollupAdapter_GetSnapshotBalances_BackdatedEntryInvalidatesCache`
   (the Major #2 fix: a snapshot written before a backdated entry lands must
   read back the corrected total, not the stale cached one)
+
+- `postgres.TestBalanceTrends_CurrencyTotalAcrossClassifications`
+  (sparse snapshots, a change in one classification and UTC boundaries)
+- `postgres.TestSnapshotSelfHeal_AllAsOfReadersAgree`
+  (backdating can introduce a classification or change the opening position)
 
 **Related tests** (schema shape, not application behavior — queries
 `information_schema`/`pg_indexes` directly, so nothing in its body names a

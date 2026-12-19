@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -93,6 +94,68 @@ func TestConfiguredScenario_EconomicsAndSameEventReplay(t *testing.T) {
 	require.ErrorIs(t, err, core.ErrConflict)
 	counts(t, admin, 7, 2)
 	require.NoError(t, checkBalances(ctx, svc, units, finalBalances()))
+}
+
+func TestPointsAndCreditsRemainIndependent(t *testing.T) {
+	svc, _, units := fixture(t)
+	ctx := t.Context()
+	_, err := scenario(ctx, svc, units)
+	require.NoError(t, err)
+	ids := []int64{userID, userID + 1, userID}
+	batch, err := svc.BalanceReader().BatchGetBalances(ctx, ids, units["POINTS"])
+	require.NoError(t, err)
+	require.Equal(t, []int64{userID, userID + 1, userID}, ids)
+	require.Empty(t, batch[userID+1])
+	require.Len(t, batch[userID], 1)
+	require.True(t, batch[userID][0].Balance.Equal(decimal.NewFromInt(100)))
+
+	// The same user has 980 credits. None of them can fund point spending.
+	in := core.ReserveInput{AccountHolder: userID, CurrencyUID: units["POINTS"],
+		Amount: decimal.NewFromInt(80), IdempotencyKey: "campaign:1"}
+	hold, err := svc.Reserver().Reserve(ctx, in)
+	require.NoError(t, err)
+	replayed, err := svc.Reserver().Reserve(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, hold.UID, replayed.UID)
+	in.CurrencyUID = units["CREDITS"]
+	_, err = svc.Reserver().Reserve(ctx, in)
+	require.ErrorIs(t, err, core.ErrConflict)
+	in.CurrencyUID, in.IdempotencyKey = units["POINTS"], "campaign:2"
+	_, err = svc.Reserver().Reserve(ctx, in)
+	require.ErrorIs(t, err, core.ErrInsufficientBalance)
+	for code, want := range map[string]int64{"POINTS": 20, "CREDITS": 980} {
+		bal, err := svc.BalanceReader().GetBalanceBreakdown(ctx, userID, units[code])
+		require.NoError(t, err)
+		require.True(t, bal.Available.Equal(decimal.NewFromInt(want)), "%s: %+v", code, bal)
+	}
+}
+
+func TestStaleTransactionCannotOverReservePoints(t *testing.T) {
+	for _, level := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
+		t.Run(string(level), func(t *testing.T) {
+			svc, _, units := fixture(t)
+			ctx := t.Context()
+			_, err := svc.JournalWriter().ExecuteTemplate(ctx, "points_issue", params(units["POINTS"], "grant", "100"))
+			require.NoError(t, err)
+			in := core.ReserveInput{AccountHolder: userID, CurrencyUID: units["POINTS"],
+				Amount: decimal.NewFromInt(80), IdempotencyKey: "outside"}
+			err = svc.RunInTxWithOptions(ctx, pgx.TxOptions{IsoLevel: level}, func(tx *ledger.Service) error {
+				// Pin the snapshot, then let another connection commit a hold.
+				bal, err := tx.BalanceReader().GetBalanceBreakdown(ctx, userID, in.CurrencyUID)
+				require.NoError(t, err)
+				require.True(t, bal.Available.Equal(decimal.NewFromInt(100)))
+				_, err = svc.Reserver().Reserve(ctx, in)
+				require.NoError(t, err)
+				in.IdempotencyKey = "inside"
+				_, err = tx.Reserver().Reserve(ctx, in)
+				return err
+			})
+			require.ErrorIs(t, err, core.ErrInvalidInput)
+			held, err := svc.Reserver().HeldAmount(ctx, userID, in.CurrencyUID)
+			require.NoError(t, err)
+			require.True(t, held.Equal(decimal.NewFromInt(80)))
+		})
+	}
 }
 
 func TestAcceptanceRejectsReversedFeeEvenThoughBalanced(t *testing.T) {

@@ -277,6 +277,7 @@ func TestHolderHandlerMint(t *testing.T) {
 	// With MintKeys: write scope mints, read scope is refused.
 	ts2 := mountedHolderAPI(t, stub, server.HolderConfig{
 		TokenSecret: []byte(testHolderSecret),
+		TokenMaxTTL: 5 * time.Minute,
 		MintKeys: []server.APIKey{
 			{Name: "app", Scope: server.ScopeWrite, Secret: []byte("write-key")},
 			{Name: "report", Scope: server.ScopeRead, Secret: []byte("read-key")},
@@ -301,6 +302,9 @@ func TestHolderHandlerMint(t *testing.T) {
 	_, body = mint("write-key", `{"holder":42}`)
 	require.Equal(t, float64(200), body["code"])
 	token := body["data"].(map[string]any)["token"].(string)
+	expires, err := time.Parse(time.RFC3339, body["data"].(map[string]any)["expires_at"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now().Add(5*time.Minute), expires, 3*time.Second)
 	assert.True(t, strings.HasPrefix(token, server.HolderTokenPrefix))
 
 	// The minted token authenticates reads.
@@ -310,6 +314,10 @@ func TestHolderHandlerMint(t *testing.T) {
 	assert.Equal(t, int64(42), stub.lastHolder)
 
 	// TTL over the cap is refused.
+	for _, seconds := range []int64{-1, 301, 18446744074} {
+		_, body = mint("write-key", fmt.Sprintf(`{"holder":42,"ttl_seconds":%d}`, seconds))
+		assert.NotEqual(t, float64(200), body["code"], "seconds=%d", seconds)
+	}
 	_, body = mint("write-key", fmt.Sprintf(`{"holder":42,"ttl_seconds":%d}`, int64((2*time.Hour)/time.Second)))
 	assert.NotEqual(t, float64(200), body["code"])
 }

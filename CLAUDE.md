@@ -8,7 +8,7 @@ Production-grade double-entry ledger engine for Go. Classification-driven archit
 
 ## Tech Stack
 
-- Go 1.26+, chi v5, pgx v5, sqlc, shopspring/decimal
+- Go 1.26.12+, chi v5, pgx v5, sqlc, shopspring/decimal
 - PostgreSQL 17 (only supported DB)
 - Next.js 16 + shadcn/ui + Tailwind v4 (web dashboard in `web/`)
 
