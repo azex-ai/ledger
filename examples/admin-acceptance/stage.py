@@ -70,7 +70,7 @@ def main():
     tarball = artifacts / packed["filename"]
     backend = output / "backend"
     shutil.copytree(source / "backend", backend)
-    (backend / "go.mod").write_text("module example.com/ledger-admin-host\n\ngo 1.26.6\n\n"
+    (backend / "go.mod").write_text("module example.com/ledger-admin-host\n\ngo 1.26.12\n\n"
                                     "require github.com/azex-ai/ledger v0.0.0\n\n"
                                     f"replace github.com/azex-ai/ledger => {json.dumps(str(checkout))}\n")
     go_env = {**os.environ, "GOWORK": "off"}

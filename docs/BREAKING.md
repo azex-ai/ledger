@@ -31,6 +31,13 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ## [Unreleased]
 
+### Go modules and workspace
+
+Update host modules and outer workspaces to Go 1.26.12 or newer. On Go 1.27,
+use at least 1.27.5 and rebuild the host executable. The repository's
+`go.work` recommends Go 1.27.5. Consumers who import a module directly use
+their own toolchain settings.
+
 ### Service.RunInTxWithOptions
 
 Balance-locking writes now require statement-level snapshots. Hosts using

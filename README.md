@@ -73,6 +73,11 @@ Core engine capabilities:
 
 ## Local Development with go.work
 
+Use a patched toolchain. The module minimum is Go 1.26.12. On the 1.27 line
+use 1.27.5 or newer. The repository workspace selects Go 1.27.5 when
+automatic toolchain selection is enabled. External hosts choose their own
+toolchain and need to rebuild binaries after updating it.
+
 To consume the local copy of `azex-ai/ledger` from a sibling Go module, drop a
 workspace file at the parent directory. The workspace this repo ships only
 sees its own four modules — root, `chains/evm`,
@@ -81,7 +86,7 @@ sees its own four modules — root, `chains/evm`,
 ```bash
 cd /path/to/parent          # e.g. /Users/aaron/azex
 cat > go.work <<'EOF'
-go 1.26.6
+go 1.26.12
 
 use (
     ./ledger
@@ -94,8 +99,8 @@ EOF
 ```
 
 `go` in the outer `go.work` must match the `go` directive in
-[`ledger/go.mod`](go.mod) (currently `1.26.6`) — an older toolchain version
-here fails immediately with `requires go >= 1.26.6`. There is no need to
+[`ledger/go.mod`](go.mod) (currently `1.26.12`) — an older toolchain version
+here fails immediately with `requires go >= 1.26.12`. There is no need to
 remove `ledger/go.work` — both `go.work` and `go.work.sum` are tracked in
 this repo. Go discovers the nearest workspace by walking upward from the current
 directory: the sibling consumer finds the parent file, while commands inside

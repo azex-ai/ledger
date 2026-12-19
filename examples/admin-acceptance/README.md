@@ -7,7 +7,7 @@ an integration and acceptance harness, not a production identity service.
 
 ## Build and run
 
-Requirements: Go 1.26.6+, Node 24+, npm, Python 3.11+, and a dedicated PostgreSQL 17
+Requirements: Go 1.26.12+, Node 24+, npm, Python 3.11+, and a dedicated PostgreSQL 17
 database. Install the repository's web workspace dependencies once (`npm ci` in
 `web/`). The runner builds the SDK from this candidate checkout, creates an npm
 archive, and installs that archive into an independent Next project. Its Go

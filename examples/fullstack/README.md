@@ -28,7 +28,7 @@ component library:
 ## Prerequisites
 
 - PostgreSQL 17 reachable from your shell (any empty database works)
-- Go 1.26+, Node 20+
+- Go 1.26.12+, Node 20+
 
 ## 1. Backend — chi app importing the ledger
 

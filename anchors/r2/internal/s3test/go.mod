@@ -1,6 +1,6 @@
 module github.com/azex-ai/ledger/anchors/r2/internal/s3test
 
-go 1.26.6
+go 1.26.12
 
 require github.com/johannesboyne/gofakes3 v1.2.0
 
