@@ -30,6 +30,16 @@ function useAllPrefetched() {
 }
 
 describe("scoped server hydration", () => {
+  test("entry prefetch skips incomplete account dimensions", async () => {
+    const serverFetch = vi.fn<typeof fetch>();
+    const client = createServerLedgerClient({ baseUrl: PRIVATE, fetch: serverFetch, cacheScope: scope });
+    const qc = freshClient();
+    await prefetch.prefetchEntries(qc, client, { holder: 42 });
+    await prefetch.prefetchEntries(qc, client, { holder: 0, currency_uid: "points" });
+    expect(serverFetch).not.toHaveBeenCalled();
+    expect(qc.getQueryCache().getAll()).toHaveLength(0);
+  });
+
   test("all prefetch helpers hydrate distinct browser clients with a shared logical backend and identity", async () => {
     const serverFetch = vi.fn<typeof fetch>(async (url) => {
       const path = new URL(String(url)).pathname;

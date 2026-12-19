@@ -2,7 +2,7 @@ import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tansta
 import { useLedgerClient } from "../provider/context";
 import type { LedgerClient } from "../client/client";
 import { useLedgerMutation } from "./use-ledger-mutation";
-import { ledgerKeys, ledgerKeyPrefix } from "./keys";
+import { hasEntryDimensions, ledgerKeys, ledgerKeyPrefix, type EntryFilters } from "./keys";
 
 export function useJournals(limit = 20) {
   const client = useLedgerClient();
@@ -80,22 +80,17 @@ export function useReverseJournal() {
 }
 
 /**
- * `holder` is required — undefined/0 disables the query. `isDisabled` (J-18,
- * 2026-09-02 web audit) makes that gating explicit: without it, a missing
- * `holder` produces the same `isLoading: false, isError: false, data:
- * undefined` shape as "fetched, no entries", indistinguishable to a headless
- * consumer.
+ * Both `holder` and `currency_uid` are required. `isDisabled` distinguishes
+ * missing filters from an account with no entries.
  */
 export function useEntries(
-  params: { holder?: number; currency_uid?: string },
+  params: EntryFilters,
   limit = 50,
 ) {
   const client = useLedgerClient();
-  // Negative holders (system accounts) are valid; `!!holder` would wrongly
-  // disable holder 0 only — but be explicit so a negative holder runs too.
-  const isDisabled = params.holder === undefined || params.holder === 0;
+  const isDisabled = !hasEntryDimensions(params);
   const query = useInfiniteQuery({
-    queryKey: ledgerKeys.entries(client.cacheScope, params),
+    queryKey: ledgerKeys.entries(client.cacheScope, params, limit),
     queryFn: ({ pageParam }) =>
       client.listEntries({ ...params, cursor: pageParam, limit }),
     initialPageParam: "",

@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { LedgerClient } from "../client/client";
-import { ledgerKeys } from "../hooks/keys";
+import { hasEntryDimensions, ledgerKeys, type EntryFilters } from "../hooks/keys";
 
 type JournalsPage = Awaited<ReturnType<LedgerClient["listJournals"]>>;
 type EntriesPage = Awaited<ReturnType<LedgerClient["listEntries"]>>;
@@ -44,11 +44,12 @@ export function prefetchJournals(
 export function prefetchEntries(
   queryClient: QueryClient,
   client: LedgerClient,
-  params: { holder?: number; currency_uid?: string },
+  params: EntryFilters,
   limit = 50,
 ): Promise<void> {
+  if (!hasEntryDimensions(params)) return Promise.resolve();
   return queryClient.prefetchInfiniteQuery({
-    queryKey: ledgerKeys.entries(client.cacheScope, params),
+    queryKey: ledgerKeys.entries(client.cacheScope, params, limit),
     queryFn: ({ pageParam }: { pageParam: string }) =>
       client.listEntries({ ...params, cursor: pageParam, limit }),
     initialPageParam: "",

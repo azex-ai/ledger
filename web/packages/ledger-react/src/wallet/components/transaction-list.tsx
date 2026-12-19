@@ -156,7 +156,8 @@ export function TransactionList({
   if (isError) {
     return <ErrorState message="Couldn't load your transactions. Please try again." onRetry={refetch} />;
   }
-  if (transactions.length === 0) {
+  // A page of internal moves can be empty while older activity exists.
+  if (transactions.length === 0 && !hasNextPage) {
     return (
       <EmptyState
         icon={ReceiptText}

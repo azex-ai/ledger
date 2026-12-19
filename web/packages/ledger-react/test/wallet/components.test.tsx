@@ -330,7 +330,25 @@ describe.each([
 describe.each([
   ["shadcn", TransactionList],
   ["heroui", HerouiTransactionList],
-])("TransactionList exchange quotes (%s)", (_skin, List) => {
+])("TransactionList (%s)", (_skin, List) => {
+  test("can reach older activity after a page of zero-net moves", async () => {
+    server.use(http.get(`${BASE}/holder/transactions`, ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      return HttpResponse.json({
+        code: 200, message: null,
+        data: cursor === "42"
+          ? { list: [{ uid: "j-1", currency_uid: "points", kind_label: "Points earned" }], next_cursor: null }
+          : { list: [], next_cursor: "42" },
+      });
+    }));
+    render(wrap(<List limit={1} renderItem={(tx) => tx.kind_label} />));
+    const more = await screen.findByRole("button", { name: "Load More" });
+    expect(screen.queryByText("No transactions yet")).not.toBeInTheDocument();
+    fireEvent.click(more);
+    expect(await screen.findByText("Points earned")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load More" })).not.toBeInTheDocument();
+  });
+
   test.each(["1000", "1000.5"])(
     "explains an isolated source-currency row using the recorded output at rate %s",
     async (rate) => {

@@ -166,6 +166,44 @@ function wrapperWith(qc: QueryClient) {
 }
 
 describe("wallet hooks", () => {
+  test("holds include older currencies beyond the first page", async () => {
+    const cursors: (string | null)[] = [];
+    server.use(http.get(`${BASE}/holder/holds`, ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      cursors.push(cursor);
+      return HttpResponse.json({
+        code: 200, message: null,
+        data: {
+          list: [{
+            uid: cursor ? "older" : "newer", amount: "10",
+            currency_uid: cursor ? "cur-p" : "cur-c",
+            currency_code: cursor ? "POINTS" : "CREDITS",
+            created_at: "2026-07-08T02:00:00Z", expires_at: "2026-07-08T03:00:00Z",
+          }],
+          next_cursor: cursor ? null : "42",
+        },
+      });
+    }));
+    const { result } = renderHook(() => useWalletHolds(), {
+      wrapper: wrapperWith(new QueryClient()),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(cursors).toEqual([null, "42"]);
+    expect(result.current.data?.map((hold) => hold.currency_code)).toEqual(["CREDITS", "POINTS"]);
+  });
+
+  test("holds fail instead of returning incomplete results on a cursor loop", async () => {
+    let calls = 0;
+    server.use(http.get(`${BASE}/holder/holds`, () =>
+      HttpResponse.json({
+        code: 200, message: null,
+        data: { list: [], next_cursor: ++calls <= 2 ? "42" : null },
+      }),
+    ));
+    await expect(createWalletClient({ baseUrl: BASE }).listHolds()).rejects.toThrow(/cursor/i);
+    expect(calls).toBe(2);
+  });
+
   test("useWalletBalance keys ['ledger-wallet','balances',currency]", async () => {
     const qc = new QueryClient();
     server.use(
