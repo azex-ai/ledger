@@ -87,6 +87,16 @@ func TestReverseJournal_SignsWithConfiguredAttestor(t *testing.T) {
 	}
 	err = core.VerifyJournalAuth(ctx, verifier, reversedInput, rev.EffectiveAt, rev.AuthDigest, rev.AuthSignature, rev.AuthKeyID)
 	require.NoError(t, err, "a genuinely signed reversal must pass VerifyJournalAuth")
+
+	// The first reversal used up the whole balance. A lost-response retry
+	// must retrieve that signed row even if the signer is now unavailable.
+	replay, err := store.WithAuth(failingAttestor{}).ReverseJournal(ctx, orig.UID, "pin test full reversal")
+	require.NoError(t, err)
+	require.Equal(t, rev.UID, replay.UID)
+	require.Equal(t, rev.AuthSignature, replay.AuthSignature)
+	require.NoError(t, core.VerifyJournalAuth(ctx, verifier, reversedInput, replay.EffectiveAt, replay.AuthDigest, replay.AuthSignature, replay.AuthKeyID))
+	_, err = store.ReverseJournal(ctx, orig.UID, "different reason")
+	require.ErrorIs(t, err, core.ErrConflict)
 }
 
 // TestReverseJournal_UnsignedNoAttestorInPoolMode pins the narrowed label:
@@ -188,6 +198,16 @@ func TestReverseJournalFraction_SignsWithConfiguredAttestor(t *testing.T) {
 	err = core.VerifyJournalAuth(ctx, verifier, partialInput, partial.EffectiveAt, partial.AuthDigest, partial.AuthSignature, partial.AuthKeyID)
 	require.NoError(t, err)
 
+	// Even with room for another 1/3, a retry needs no new signature.
+	retryStore := store.WithAuth(failingAttestor{})
+	retry, err := retryStore.ReverseJournalFraction(ctx, orig.UID, 1, 3, "partial refund", partial.IdempotencyKey)
+	require.NoError(t, err)
+	require.Equal(t, partial.UID, retry.UID)
+	_, err = retryStore.ReverseJournalFraction(ctx, orig.UID, 1, 3, "changed", partial.IdempotencyKey)
+	require.ErrorIs(t, err, core.ErrConflict)
+	_, err = retryStore.ReverseJournalFraction(ctx, orig.UID, 1, 2, "partial refund", partial.IdempotencyKey)
+	require.ErrorIs(t, err, core.ErrConflict)
+
 	// num == den (1/1): "reverse everything remaining" branch. Remaining =
 	// 100.01 - 33.34 = 66.67.
 	remaining, err := store.ReverseJournalFraction(ctx, orig.UID, 1, 1, "remaining refund", postgrestest.UniqueKey("frac-signed-remaining"))
@@ -206,6 +226,18 @@ func TestReverseJournalFraction_SignsWithConfiguredAttestor(t *testing.T) {
 	}
 	err = core.VerifyJournalAuth(ctx, verifier, remainingInput, remaining.EffectiveAt, remaining.AuthDigest, remaining.AuthSignature, remaining.AuthKeyID)
 	require.NoError(t, err)
+
+	// Both keys remain replayable after the last refundable unit is gone.
+	retry, err = retryStore.ReverseJournalFraction(ctx, orig.UID, 1, 3, "partial refund", partial.IdempotencyKey)
+	require.NoError(t, err)
+	require.Equal(t, partial.UID, retry.UID)
+	require.NoError(t, core.VerifyJournalAuth(ctx, verifier, partialInput, retry.EffectiveAt, retry.AuthDigest, retry.AuthSignature, retry.AuthKeyID))
+	retry, err = retryStore.ReverseJournalFraction(ctx, orig.UID, 1, 1, "remaining refund", remaining.IdempotencyKey)
+	require.NoError(t, err)
+	require.Equal(t, remaining.UID, retry.UID)
+	require.NoError(t, core.VerifyJournalAuth(ctx, verifier, remainingInput, retry.EffectiveAt, retry.AuthDigest, retry.AuthSignature, retry.AuthKeyID))
+	_, err = retryStore.ReverseJournalFraction(ctx, orig.UID, 1, 1, "remaining refund", postgrestest.UniqueKey("new-refund"))
+	require.ErrorIs(t, err, core.ErrConflict)
 }
 
 // TestReverseJournalFraction_UnsignedNoAttestorInPoolMode is

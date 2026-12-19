@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -47,7 +48,7 @@ type entryDimKey struct {
 // caller's transaction; commit/rollback is the caller's responsibility.
 //
 // Pool mode with an Attestor configured additionally pre-authorizes the
-// reversal via AuthorizeReversal, strictly before pool.Begin (board #15,
+// reversal via prepareReversal, strictly before pool.Begin (board #15,
 // W2-T1 -- closing the same signing gap design doc §7.5 closed for
 // PostJournal, extended here to cover reversals). See
 // reverseJournalFractionWithQueries's doc comment for how the pre-computed
@@ -67,9 +68,13 @@ func (s *LedgerStore) ReverseJournalFraction(ctx context.Context, journalUID str
 	var preAuth *core.AuthorizedJournal
 	fallback := journalAuth{status: core.AuthStatusUnsignedNoAttestor}
 	if s.attestor != nil {
-		authorized, err := s.AuthorizeReversal(ctx, journalUID, num, den, reason, idempotencyKey)
+		metadata := map[string]string{"reason": reason, "reversal_fraction": fmt.Sprintf("%d/%d", num, den)}
+		authorized, replay, err := s.prepareReversal(ctx, journalUID, num, den, reason, idempotencyKey, metadata)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: reverse journal fraction: %w", err)
+		}
+		if replay != nil {
+			return replay, nil
 		}
 		preAuth = &authorized
 	}
@@ -93,7 +98,7 @@ func (s *LedgerStore) ReverseJournalFraction(ctx context.Context, journalUID str
 }
 
 // reverseJournalFractionWithQueries does the actual read-lock-write. preAuth,
-// when non-nil, is the result of a prior AuthorizeReversal call made outside
+// when non-nil, is the result of a prior prepareReversal call made outside
 // this transaction (ReverseJournalFraction's pool-mode branch, above): after
 // this function re-derives the reversal's entries fresh, under the original
 // journal's row lock (the only place that data can be trusted), it recomputes
@@ -118,11 +123,6 @@ func (s *LedgerStore) reverseJournalFractionWithQueries(ctx context.Context, q *
 		return nil, err
 	}
 
-	// Idempotent replay short-circuit. This must happen before the row lock
-	// below (and before any cumulative-amount computation): a retried call
-	// with the same key would otherwise see its own, already-committed
-	// entries as "reversed by someone else" via ListReversalEntriesByOriginal
-	// and reject itself.
 	// Row-lock the original journal for the rest of this transaction so
 	// concurrent partial reversals of it serialize. Without this, two
 	// concurrent calls could each read "0 reversed so far" and both post,
@@ -136,23 +136,9 @@ func (s *LedgerStore) reverseJournalFractionWithQueries(ctx context.Context, q *
 	}
 	journalID := original.ID
 
-	if existing, err := q.GetJournalByIdempotencyKey(ctx, idempotencyKey); err == nil {
-		if !existing.ReversalOf.Valid || existing.ReversalOf.Int64 != journalID {
-			return nil, fmt.Errorf("postgres: reverse journal fraction: idempotency key %q already used for a different journal: %w", idempotencyKey, core.ErrConflict)
-		}
-		existingMeta, metaErr := jsonToMetadata(existing.Metadata)
-		if metaErr != nil {
-			// An unparseable stored blob cannot be compared, and treating it
-			// as absent used to make a DIFFERENT payload compare equal
-			// (operability I-23). Fail closed on the conflict side.
-			return nil, fmt.Errorf("postgres: reverse journal fraction: idempotency key %q: stored metadata unreadable: %w: %w", idempotencyKey, metaErr, core.ErrConflict)
-		}
-		if existingMeta["reason"] != reason || existingMeta["reversal_fraction"] != expectedFraction {
-			return nil, fmt.Errorf("postgres: reverse journal fraction: idempotency key %q payload mismatch: %w", idempotencyKey, core.ErrConflict)
-		}
-		return journalFromRow(ctx, s.dims, q, existing)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("postgres: reverse journal fraction: check idempotency: %w", err)
+	metadata := map[string]string{"reason": reason, "reversal_fraction": expectedFraction}
+	if replay, err := s.reversalReplay(ctx, q, journalID, idempotencyKey, metadata); replay != nil || err != nil {
+		return replay, err
 	}
 
 	if original.ReversalOf.Valid {
@@ -191,7 +177,7 @@ func (s *LedgerStore) reverseJournalFractionWithQueries(ctx context.Context, q *
 		Entries:        reversedEntries,
 		Source:         "reversal",
 		ReversalOfUID:  journalUID,
-		Metadata:       map[string]string{"reason": reason, "reversal_fraction": expectedFraction},
+		Metadata:       metadata,
 	}
 
 	// Default: no pre-authorization to honor (fallback, set by the caller --
@@ -442,6 +428,35 @@ func (s *LedgerStore) reversalEntriesFor(ctx context.Context, q *sqlcgen.Queries
 	return reversedEntries, nil
 }
 
+// reversalReplay returns (nil, nil) only for a new key.
+func (s *LedgerStore) reversalReplay(ctx context.Context, q *sqlcgen.Queries, originalID int64, key string, metadata map[string]string) (*core.Journal, error) {
+	existing, err := q.GetJournalByIdempotencyKey(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("postgres: reversal: check idempotency: %w", err)
+	}
+	return s.matchReversal(ctx, q, existing, originalID, metadata)
+}
+
+// A full reversal records only a reason. Fractional reversals also record
+// num/den, including the 1/1 "remaining" request.
+func (s *LedgerStore) matchReversal(ctx context.Context, q *sqlcgen.Queries, existing sqlcgen.Journal, originalID int64, metadata map[string]string) (*core.Journal, error) {
+	key := existing.IdempotencyKey
+	if !existing.ReversalOf.Valid || existing.ReversalOf.Int64 != originalID {
+		return nil, fmt.Errorf("postgres: reversal: idempotency key %q already used for a different journal: %w", key, core.ErrConflict)
+	}
+	stored, err := jsonToMetadata(existing.Metadata)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: reversal: idempotency key %q: stored metadata unreadable: %w: %w", key, err, core.ErrConflict)
+	}
+	if existing.Source != "reversal" || !maps.Equal(stored, metadata) {
+		return nil, fmt.Errorf("postgres: reversal: idempotency key %q payload mismatch: %w", key, core.ErrConflict)
+	}
+	return journalFromRow(ctx, s.dims, q, existing)
+}
+
 // AuthorizeReversal computes the canonical digest of the reversal
 // ReverseJournal (num=1, den=1) or ReverseJournalFraction (any valid
 // num/den) would post, and signs it if an Attestor is configured -- entirely
@@ -459,19 +474,26 @@ func (s *LedgerStore) reversalEntriesFor(ctx context.Context, q *sqlcgen.Queries
 // what makes the digest comparison at post time meaningful: same inputs,
 // same function, same output.
 func (s *LedgerStore) AuthorizeReversal(ctx context.Context, journalUID string, num, den int64, reason string, idempotencyKey string) (core.AuthorizedJournal, error) {
+	authorized, _, err := s.prepareReversal(ctx, journalUID, num, den, reason, idempotencyKey, nil)
+	return authorized, err
+}
+
+// Only the posting methods may return an existing reversal. Explicit
+// AuthorizeReversal calls still request a fresh intent, never a receipt.
+func (s *LedgerStore) prepareReversal(ctx context.Context, journalUID string, num, den int64, reason, idempotencyKey string, replayMetadata map[string]string) (core.AuthorizedJournal, *core.Journal, error) {
 	if s.pool == nil {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: called on a transaction-bound store; AuthorizeReversal must run before opening a transaction, not from inside RunInTx: %w", core.ErrInvalidInput)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: called on a transaction-bound store; AuthorizeReversal must run before opening a transaction, not from inside RunInTx: %w", core.ErrInvalidInput)
 	}
 	if err := core.ValidateReversalFraction(num, den); err != nil {
-		return core.AuthorizedJournal{}, err
+		return core.AuthorizedJournal{}, nil, err
 	}
 	if idempotencyKey == "" {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: idempotency key required: %w", core.ErrInvalidInput)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: idempotency key required: %w", core.ErrInvalidInput)
 	}
 
 	pgUID, err := uidToPG(journalUID)
 	if err != nil {
-		return core.AuthorizedJournal{}, err
+		return core.AuthorizedJournal{}, nil, err
 	}
 	// Unlocked read: this runs outside any transaction, so there is no row
 	// lock to take. The row lock that actually protects against a
@@ -482,35 +504,45 @@ func (s *LedgerStore) AuthorizeReversal(ctx context.Context, journalUID string, 
 	original, err := s.q.GetJournalByUID(ctx, pgUID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: journal %q: %w", journalUID, core.ErrNotFound)
+			return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: journal %q: %w", journalUID, core.ErrNotFound)
 		}
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: get journal: %w", err)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: get journal: %w", err)
 	}
 	if original.ReversalOf.Valid {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: journal %q is already a reversal: %w", journalUID, core.ErrConflict)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: journal %q is already a reversal: %w", journalUID, core.ErrConflict)
 	}
 
 	entries, err := s.q.ListJournalEntries(ctx, original.ID)
 	if err != nil {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: list entries: %w", err)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: list entries: %w", err)
 	}
 	if len(entries) == 0 {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: journal %q has no entries: %w", journalUID, core.ErrNotFound)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: journal %q has no entries: %w", journalUID, core.ErrNotFound)
 	}
 
 	alreadyReversed, err := cumulativeReversedByDimension(ctx, s.q, original, entries)
 	if err != nil {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: %w", err)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: %w", err)
+	}
+
+	// Resolve retries after reading and validating the chain, but BEFORE
+	// deriving a fresh refund. Applying the same refund twice may exceed
+	// the original amount or find no remainder. A concurrent commit after
+	// this read is still covered by the locked replay checks at post time.
+	if replayMetadata != nil && len(alreadyReversed) != 0 {
+		if replay, err := s.reversalReplay(ctx, s.q, original.ID, idempotencyKey, replayMetadata); replay != nil || err != nil {
+			return core.AuthorizedJournal{}, replay, err
+		}
 	}
 
 	reversedEntries, err := s.reversalEntriesFor(ctx, s.q, entries, alreadyReversed, num, den)
 	if err != nil {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: %w", err)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: %w", err)
 	}
 
 	jt, err := s.dims.jtByIDOrErr(ctx, s.q, original.JournalTypeID)
 	if err != nil {
-		return core.AuthorizedJournal{}, fmt.Errorf("postgres: authorize reversal: %w", err)
+		return core.AuthorizedJournal{}, nil, fmt.Errorf("postgres: authorize reversal: %w", err)
 	}
 
 	input := core.JournalInput{
@@ -522,7 +554,8 @@ func (s *LedgerStore) AuthorizeReversal(ctx context.Context, journalUID string, 
 		Metadata:       map[string]string{"reason": reason, "reversal_fraction": fmt.Sprintf("%d/%d", num, den)},
 	}
 
-	return s.Authorize(ctx, input)
+	authorized, err := s.Authorize(ctx, input)
+	return authorized, nil, err
 }
 
 // entriesByDimension sums a journal's entries per (holder, currency,

@@ -822,17 +822,13 @@ func (s *LedgerStore) executeTemplateBatchWithQueries(ctx context.Context, q *sq
 // reasons, hence different idempotency keys) and a 200% reversal. In tx
 // mode (store bound via WithDB) it participates in the caller's transaction.
 //
-// Pool mode with an Attestor configured additionally pre-authorizes the
-// reversal via AuthorizeReversal(num=1, den=1), strictly before pool.Begin
-// (board #15, W2-T1). AuthorizeReversal's own idempotencyKey parameter is
-// fed exactly this method's derived expectedKey (below) so the signed
-// intent and the eventual post agree on which journal row an idempotent
-// replay would find.
+// With an Attestor, prepareReversal resolves retries and pre-authorizes
+// new reversals outside the transaction using the same key as the post.
 func (s *LedgerStore) ReverseJournal(ctx context.Context, journalUID string, reason string) (*core.Journal, error) {
 	// The derived idempotency key stays keyed on the journal's uid so it is
 	// stable across replays and never mentions the internal id. Computed
 	// here (not inside reverseJournalWithQueries) so the pool-mode branch
-	// below can pass the identical string into AuthorizeReversal before any
+	// below can pass the identical string into prepareReversal before any
 	// transaction opens.
 	expectedKey := fmt.Sprintf(core.IdempotencyPrefixReversal+"%s:%s", journalUID, reason)
 
@@ -843,9 +839,12 @@ func (s *LedgerStore) ReverseJournal(ctx context.Context, journalUID string, rea
 	var preAuth *core.AuthorizedJournal
 	fallback := journalAuth{status: core.AuthStatusUnsignedNoAttestor}
 	if s.attestor != nil {
-		authorized, err := s.AuthorizeReversal(ctx, journalUID, 1, 1, reason, expectedKey)
+		authorized, replay, err := s.prepareReversal(ctx, journalUID, 1, 1, reason, expectedKey, map[string]string{"reason": reason})
 		if err != nil {
 			return nil, fmt.Errorf("postgres: reverse journal: %w", err)
+		}
+		if replay != nil {
+			return replay, nil
 		}
 		preAuth = &authorized
 	}
@@ -909,7 +908,7 @@ func (s *LedgerStore) reverseJournalWithQueries(ctx context.Context, q *sqlcgen.
 		// already reversed, so it is rejected regardless of reason text.
 		for _, r := range existingReversals {
 			if r.IdempotencyKey == expectedKey {
-				return journalFromRow(ctx, s.dims, q, r)
+				return s.matchReversal(ctx, q, r, journalID, map[string]string{"reason": reason})
 			}
 		}
 		return nil, fmt.Errorf(
