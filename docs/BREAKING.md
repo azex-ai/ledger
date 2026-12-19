@@ -55,6 +55,23 @@ snapshots still return just the dates and classifications the worker wrote.
 Journal activity corrects stale values on those dates. Use the balance
 breakdown for spending decisions.
 
+### POST /reservations and POST /holder-tokens
+
+Send whole seconds. Omit the duration or send zero to use the default.
+Negative or overflowing durations return HTTP 400. An explicit token
+lifetime must fit the configured maximum.
+
+### HTTP idempotency keys
+
+Send one `Idempotency-Key` header or one `idempotency_key` in the body.
+If both are present, use identical values. Conflicting nonempty values,
+including case variants of the field name, return HTTP 400.
+
+### useEntries and prefetchEntries
+
+Pass a nonzero holder and a currency UID. Queries with incomplete filters
+stay disabled. Use the same page size on the server and client for hydration.
+
 ### Generated PostgreSQL queries
 
 Applications using the supported Go facade need no generated-code changes.
