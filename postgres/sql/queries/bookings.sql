@@ -3,6 +3,7 @@ INSERT INTO bookings (
     classification_id, account_holder, currency_id, amount, status,
     channel_name, idempotency_key, metadata, expires_at, uid
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING *;
 
 -- name: GetBooking :one
@@ -41,6 +42,8 @@ SELECT b.*
 FROM bookings b
 INNER JOIN classifications c ON c.id = b.classification_id
 WHERE b.expires_at != 'epoch'
+  -- Go callers omit expiry as time.Time{}, including existing rows.
+  AND b.expires_at <> TIMESTAMPTZ '0001-01-01 00:00:00+00'
   AND b.expires_at < now()
   AND COALESCE(c.lifecycle -> 'transitions' -> b.status, '[]'::jsonb) ? 'expired'
 ORDER BY b.expires_at ASC

@@ -15,7 +15,85 @@ import (
 	"github.com/azex-ai/ledger/presets"
 )
 
-func TestBookingStore_ListExpiredBookings_ExcludesFailed(t *testing.T) {
+func TestBookingStore_CreateExpiryAndConcurrentReplay(t *testing.T) {
+	pool := postgrestest.SetupDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	store := postgres.NewBookingStore(pool)
+	cls, err := postgres.NewClassificationStore(pool).CreateClassification(ctx, core.ClassificationInput{
+		Code: "issue", Name: "Issue", NormalSide: core.NormalSideCredit, BalanceRole: core.BalanceRolePending,
+		Lifecycle: &core.Lifecycle{
+			Initial: "pending", Terminal: []core.Status{"expired"},
+			Transitions: map[core.Status][]core.Status{"pending": {"expired"}},
+		},
+	})
+	require.NoError(t, err)
+	input := core.CreateBookingInput{
+		ClassificationCode: cls.Code, AccountHolder: 42, Amount: decimal.NewFromInt(10),
+		CurrencyUID:    postgrestest.SeedCurrency(t, pool, "POINTS", "Points"),
+		IdempotencyKey: "grant",
+	}
+	winner, err := store.CreateBooking(ctx, input)
+	require.NoError(t, err)
+	expired, err := store.ListExpiredBookings(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, expired, "a missing expiry must survive the expiration sweep")
+	assert.True(t, winner.ExpiresAt.IsZero())
+
+	t.Run("stored precision", func(t *testing.T) {
+		in := input
+		in.IdempotencyKey = "timed"
+		in.ExpiresAt = time.Date(2032, 2, 1, 1, 2, 3, 123456789, time.UTC)
+		first, err := store.CreateBooking(ctx, in)
+		require.NoError(t, err)
+		again, err := store.CreateBooking(ctx, in)
+		require.NoError(t, err)
+		assert.Equal(t, first.UID, again.UID)
+		in.ExpiresAt = in.ExpiresAt.Add(time.Microsecond)
+		_, err = store.CreateBooking(ctx, in)
+		require.ErrorIs(t, err, core.ErrConflict)
+	})
+
+	t.Run("another transaction commits after lookup", func(t *testing.T) {
+		in := input
+		in.IdempotencyKey = "concurrent"
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(ctx)
+		first, err := store.WithDB(tx).CreateBooking(ctx, in)
+		require.NoError(t, err)
+		second, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer second.Rollback(ctx)
+		pid := second.Conn().PgConn().PID()
+		type result struct {
+			booking *core.Booking
+			err     error
+		}
+		done := make(chan result, 1)
+		go func() {
+			b, err := store.WithDB(second).CreateBooking(ctx, in)
+			done <- result{b, err}
+		}()
+		// Wait for the unique-index check, not an arbitrary scheduling delay.
+		var blocked bool
+		for !blocked && err == nil {
+			err = tx.QueryRow(ctx, "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", pid).Scan(&blocked)
+			if !blocked {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		commitErr := tx.Commit(ctx)
+		replay := <-done
+		require.NoError(t, err)
+		require.NoError(t, commitErr)
+		require.NoError(t, replay.err)
+		assert.Equal(t, first.UID, replay.booking.UID)
+		require.NoError(t, second.Commit(ctx))
+	})
+}
+
+func TestBookingStore_ListExpiredBookings_IncludesRetryableFailed(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -223,8 +301,13 @@ func TestBookingStore_Transition_IdempotencyKey_SurvivesForwardProgress(t *testi
 	})
 	require.NoError(t, err)
 
-	// Legitimate forward progress: something else advances the booking past
-	// "confirming" before the retry below arrives.
+	// A second callback reports the same state under its own delivery key.
+	duplicate := core.TransitionInput{
+		BookingUID: booking.UID, ToStatus: "confirming", IdempotencyKey: postgrestest.UniqueKey("other-callback"),
+	}
+	also, err := bookingStore.Transition(ctx, duplicate)
+	require.NoError(t, err)
+	assert.Equal(t, event1.UID, also.UID)
 	_, err = bookingStore.Transition(ctx, core.TransitionInput{
 		BookingUID:     booking.UID,
 		ToStatus:       "confirmed",
@@ -243,6 +326,9 @@ func TestBookingStore_Transition_IdempotencyKey_SurvivesForwardProgress(t *testi
 	})
 	require.NoError(t, err)
 	assert.Equal(t, event1.UID, event2.UID)
+	replay, err := bookingStore.Transition(ctx, duplicate)
+	require.NoError(t, err)
+	assert.Equal(t, event1.UID, replay.UID)
 
 	// The booking itself was NOT reopened back to "confirming" -- the replay
 	// returned the historical event, it did not re-apply the transition.
