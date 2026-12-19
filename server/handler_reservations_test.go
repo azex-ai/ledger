@@ -51,3 +51,14 @@ func TestCreateReservation_RequireVerifiedBalancePassesThrough(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w2.Code)
 	assert.False(t, got.RequireVerifiedBalance)
 }
+
+func TestCreateReservation_RejectsDurationOverflow(t *testing.T) {
+	srv := newTestServer()
+	for _, seconds := range []int64{-1, 9223372037, 18446744074} {
+		w := doRequest(srv, http.MethodPost, "/api/v1/reservations", map[string]any{
+			"account_holder": 42, "currency_uid": "cur-1", "amount": "10",
+			"idempotency_key": "ttl", "expires_in_sec": seconds,
+		})
+		assert.Equal(t, http.StatusBadRequest, w.Code, "seconds=%d", seconds)
+	}
+}

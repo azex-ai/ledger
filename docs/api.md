@@ -839,6 +839,8 @@ Request:
 }
 ```
 
+Omitting `expires_in_sec` or setting it to zero gives a 15-minute hold. Explicit durations must be whole seconds from 1 through 9223372036.
+
 Response `201 Created`:
 
 ```json
@@ -1286,7 +1288,7 @@ Status codes: `200`, `400`.
 
 Historical daily balance series for a single account dimension. This exposes the same `core.BalanceTrendReader` capability previously only reachable via `cmd/ledger-cli`.
 
-One point per calendar day in `[from, to]`. Days with no journal activity are forward-filled from the previous known balance; the point for today is always overridden with the live checkpoint+delta balance.
+The result includes one point per UTC day in `[from, to]`. Days with no journal activity carry the previous balance forward. Today's point uses the live balance.
 
 **Required** query params: `holder`, `currency_uid`, `from` (RFC 3339), `to` (RFC 3339). Optional: `classification_uid` (omitted = sum across all classifications).
 
@@ -1296,10 +1298,13 @@ Response `200 OK`:
 {
   "code": 200,
   "message": null,
-  "data": [
-    {"date": "2026-04-16", "balance": "404.50", "inflow": "50.00", "outflow": "0.00"},
-    {"date": "2026-04-17", "balance": "454.50", "inflow": "50.00", "outflow": "0.00"}
-  ]
+  "data": {
+    "list": [
+      {"date": "2026-04-16", "balance": "404.50", "inflow": "50.00", "outflow": "0.00"},
+      {"date": "2026-04-17", "balance": "454.50", "inflow": "50.00", "outflow": "0.00"}
+    ],
+    "next_cursor": null
+  }
 }
 ```
 

@@ -102,7 +102,7 @@ func bookingToResponse(op *core.Booking) bookingResponse {
 		Metadata:          op.Metadata,
 	}
 	if !op.ExpiresAt.IsZero() {
-		expiresAt := op.ExpiresAt.UTC().Format(time.RFC3339)
+		expiresAt := op.ExpiresAt.UTC().Format(time.RFC3339Nano)
 		resp.ExpiresAt = &expiresAt
 	}
 	resp.CreatedAt = op.CreatedAt.UTC().Format(time.RFC3339)

@@ -54,6 +54,7 @@ func (c HolderConfig) withDefaults() HolderConfig {
 	if c.TokenMaxTTL <= 0 {
 		c.TokenMaxTTL = defaultHolderTokenMax
 	}
+	c.TokenDefaultTTL = min(c.TokenDefaultTTL, c.TokenMaxTTL)
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -224,12 +225,12 @@ func (hs *holderSurface) handleMintHolderToken(w http.ResponseWriter, r *http.Re
 		return
 	}
 	ttl := hs.cfg.TokenDefaultTTL
+	if maxSeconds := int64(hs.cfg.TokenMaxTTL / time.Second); req.TTLSeconds < 0 || req.TTLSeconds > maxSeconds {
+		httpx.Error(w, httpx.ErrField("ttl_seconds", fmt.Sprintf("must be between 0 and %d", maxSeconds)))
+		return
+	}
 	if req.TTLSeconds > 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
-		if ttl > hs.cfg.TokenMaxTTL {
-			httpx.Error(w, httpx.ErrBadRequest(fmt.Sprintf("ttl_seconds exceeds the maximum of %d", int64(hs.cfg.TokenMaxTTL/time.Second))))
-			return
-		}
 	}
 	now := hs.cfg.now()
 	token, err := MintHolderToken(hs.cfg.TokenSecret, req.Holder, ttl, now)

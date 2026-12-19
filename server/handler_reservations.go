@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -97,6 +98,11 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Check seconds before multiplication can wrap to another valid TTL.
+	if req.ExpiresInSec < 0 || req.ExpiresInSec > math.MaxInt64/int64(time.Second) {
+		httpx.Error(w, httpx.ErrField("expires_in_sec", "is outside the supported duration range"))
+		return
+	}
 	expiresIn := time.Duration(req.ExpiresInSec) * time.Second
 
 	input := core.ReserveInput{

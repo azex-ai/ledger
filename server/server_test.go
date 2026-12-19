@@ -1867,13 +1867,15 @@ func TestIdempotencyHeaderAlias_InjectsIntoBody(t *testing.T) {
 
 func TestIdempotencyHeaderAlias_MismatchRejected(t *testing.T) {
 	srv := newTestServer()
-	body := map[string]any{"idempotency_key": "body-key", "journal_type_uid": "jt-1"}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/journals", jsonBody(t, body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", "different-key")
-	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	for _, field := range []string{"idempotency_key", "Idempotency_Key", "IDEMPOTENCY_KEY"} {
+		body := map[string]any{field: "body-key", "currency_uid": "cur-1", "account_holder": 42, "amount": "5"}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/reservations", jsonBody(t, body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "different-key")
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Code, field)
+	}
 }
 
 func jsonBody(t *testing.T, v any) *bytes.Buffer {
