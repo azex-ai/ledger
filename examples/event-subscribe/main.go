@@ -22,6 +22,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -134,18 +135,24 @@ func run() error {
 	received := make(chan core.Event, 10)
 	var mu sync.Mutex
 	processed := make(map[string]bool) // idempotency guard: event UID -> already applied
-	handle := func(_ context.Context, evt core.Event) error {
+	handle := func(ctx context.Context, evt core.Event) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if processed[evt.UID] {
 			fmt.Printf("[event] id=%s redelivered -- ignored (already processed; handlers must dedupe by UID)\n", evt.UID)
 			return nil
 		}
-		processed[evt.UID] = true
+		select {
+		case received <- evt:
+			processed[evt.UID] = true
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return errors.New("event queue full")
+		}
 		fmt.Printf("[event] id=%s class=%s %s -> %s actor=%d source=%q\n",
 			evt.UID, evt.ClassificationCode, evt.FromStatus, evt.ToStatus,
 			evt.ActorID, evt.Source)
-		received <- evt
 		return nil
 	}
 	if err := worker.Subscribe(handle); err != nil {
@@ -158,6 +165,13 @@ func run() error {
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- worker.Run(workerCtx) }()
+	stopWorker := func() error {
+		cancelWorker()
+		if err := <-workerDone; err != nil {
+			return fmt.Errorf("worker: %w", err)
+		}
+		return nil
+	}
 
 	// -----------------------------------------------------------------------
 	// Create a deposit booking and drive it to "confirming".
@@ -174,9 +188,7 @@ func run() error {
 		ChannelName:        "evm",
 	})
 	if err != nil {
-		cancelWorker()
-		<-workerDone
-		return fmt.Errorf("create booking: %w", err)
+		return errors.Join(fmt.Errorf("create booking: %w", err), stopWorker())
 	}
 	fmt.Printf("created booking uid=%s status=%s\n", booking.UID, booking.Status)
 
@@ -187,9 +199,7 @@ func run() error {
 		Source:         "event-subscribe-example",
 		IdempotencyKey: ledger.NewIdempotencyKey("event-demo-confirming"),
 	}); err != nil {
-		cancelWorker()
-		<-workerDone
-		return fmt.Errorf("transition: %w", err)
+		return errors.Join(fmt.Errorf("transition: %w", err), stopWorker())
 	}
 	fmt.Println("transitioned to confirming")
 
@@ -209,24 +219,19 @@ func run() error {
 		// same event to simulate that redelivery and show the dedupe-by-UID
 		// guard in `handle` is what makes it safe.
 		if err := handle(ctx, evt); err != nil {
-			cancelWorker()
-			<-workerDone
-			return fmt.Errorf("simulated redelivery: %w", err)
+			return errors.Join(fmt.Errorf("simulated redelivery: %w", err), stopWorker())
 		}
 	case <-time.After(3 * time.Second):
 		// Failing here rather than printing and carrying on: the whole point
 		// of this example is that the handler receives the event, so an exit
 		// code of 0 with no delivery would report success for a run in which
 		// nothing happened.
-		cancelWorker()
-		<-workerDone
-		return fmt.Errorf("no event reached the handler within 3s (30 poll cycles at the configured 100ms interval) -- the subscription is not working")
+		return errors.Join(errors.New("no event reached the handler within 3s (30 poll cycles at the configured 100ms interval) -- the subscription is not working"), stopWorker())
 	}
 
 	// Graceful shutdown: cancel ctx and wait for worker to drain.
-	cancelWorker()
-	if err := <-workerDone; err != nil {
-		return fmt.Errorf("worker: %w", err)
+	if err := stopWorker(); err != nil {
+		return err
 	}
 	fmt.Println("worker drained, exiting")
 	return nil

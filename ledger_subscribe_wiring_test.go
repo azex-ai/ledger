@@ -57,7 +57,7 @@ func TestServiceWorker_SubscribeWorksWithoutManualWiring(t *testing.T) {
 	go func() { workerDone <- worker.Run(workerCtx) }()
 	t.Cleanup(func() {
 		cancelWorker()
-		<-workerDone
+		require.NoError(t, <-workerDone)
 	})
 
 	// Produce one event through the ordinary path: a booking transition.

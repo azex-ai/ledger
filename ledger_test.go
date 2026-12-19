@@ -322,7 +322,7 @@ func TestServiceWorker_AttestsAutomaticallyWhenAttestorConfigured(t *testing.T) 
 	go func() { workerDone <- worker.Run(workerCtx) }()
 	t.Cleanup(func() {
 		cancelWorker()
-		<-workerDone
+		require.NoError(t, <-workerDone)
 	})
 
 	require.Eventually(t, func() bool {

@@ -256,7 +256,7 @@ func TestServiceWorker_EventPollerClaimLostWarningsReachTheInjectedLogger(t *tes
 	t.Cleanup(func() {
 		cancel()
 		releaseOnce()
-		<-done
+		require.NoError(t, <-done)
 	})
 
 	// Produce one event through the ordinary path.
