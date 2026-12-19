@@ -183,7 +183,7 @@ GROUP BY currency_id
 HAVING SUM(CASE WHEN entry_type = 'debit' THEN amount ELSE -amount END) <> 0
 LIMIT 1;
 
--- name: AcquireBalanceLock :exec
+-- name: AcquireBalanceLock :execrows
 -- Take a transaction-scoped advisory lock keyed on (holder, currency_id) so
 -- concurrent reserves and journal posts that touch the same pair serialize.
 -- The caller passes a stable composite text key (e.g. "balance:<holder>:<currency_id>").
@@ -258,7 +258,11 @@ LIMIT 1;
 -- installs the ledger schema INTO the cluster's `postgres` maintenance
 -- database (nothing prevents it), the migration key and these keys do share
 -- one 64-bit space, and this reasoning has to be redone.
-SELECT pg_advisory_xact_lock(hashtextextended('bal:' || sqlc.arg(key)::text, 0));
+-- A transaction-wide snapshot may predate a competing commit, even after
+-- we acquire its lock. Only statement snapshots can refresh on the next
+-- balance read. PostgreSQL implements READ UNCOMMITTED as READ COMMITTED.
+SELECT pg_advisory_xact_lock(hashtextextended('bal:' || sqlc.arg(key)::text, 0))
+WHERE current_setting('transaction_isolation') IN ('read committed', 'read uncommitted');
 
 -- name: AcquireIdempotencyLock :exec
 -- Serialize concurrent requests that present the same idempotency key, even if

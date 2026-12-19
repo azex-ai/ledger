@@ -170,8 +170,12 @@ func sortedUniquePairs(pairs []balancePair) []balancePair {
 func acquireBalanceLocks(ctx context.Context, q *sqlcgen.Queries, pairs []balancePair) error {
 	for _, p := range pairs {
 		key := fmt.Sprintf("balance:%d:%d", p.holder, p.currencyID)
-		if err := q.AcquireBalanceLock(ctx, key); err != nil {
+		locked, err := q.AcquireBalanceLock(ctx, key)
+		if err != nil {
 			return fmt.Errorf("postgres: post journal: advisory lock (%d,%d): %w", p.holder, p.currencyID, normalizeStoreError(err))
+		}
+		if locked != 1 {
+			return fmt.Errorf("postgres: balance writes require READ COMMITTED isolation: %w", core.ErrInvalidInput)
 		}
 	}
 	return nil
@@ -1676,7 +1680,12 @@ func (s *LedgerStore) BatchGetBalances(ctx context.Context, holderIDs []int64, c
 
 func (s *LedgerStore) computedBalances(ctx context.Context, holderIDs []int64, currencyID int64, currencyUID string) (map[int64][]core.Balance, error) {
 	result := make(map[int64][]core.Balance, len(holderIDs))
+	unique := make([]int64, 0, len(holderIDs))
 	for _, holder := range holderIDs {
+		if _, seen := result[holder]; seen {
+			continue
+		}
+		unique = append(unique, holder)
 		result[holder] = []core.Balance{}
 	}
 	if len(holderIDs) == 0 {
@@ -1695,7 +1704,7 @@ func (s *LedgerStore) computedBalances(ctx context.Context, holderIDs []int64, c
 
 	rows, err := q.ListComputedBalancesForHolders(ctx, sqlcgen.ListComputedBalancesForHoldersParams{
 		CurrencyID: currencyID,
-		HolderIds:  holderIDs,
+		HolderIds:  unique,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query computed balances: %w", err)

@@ -31,7 +31,12 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ## [Unreleased]
 
-Nothing yet.
+Balance-locking writes now require statement-level snapshots. Hosts using
+`Service.RunInTxWithOptions` or a pool default of `REPEATABLE READ` or
+`SERIALIZABLE` must select `pgx.ReadCommitted` for these writes. A transaction
+snapshot can predate an already committed reservation or account freeze,
+even after the lock wait. The ledger returns `core.ErrInvalidInput` before
+such a write. Read-only transactions can keep their previous isolation.
 
 ## [0.7.0] — 2026-11-26
 

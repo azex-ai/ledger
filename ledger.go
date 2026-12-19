@@ -638,6 +638,9 @@ func (s *Service) RunInTx(ctx context.Context, fn func(*Service) error) error {
 }
 
 // RunInTxWithOptions is RunInTx with explicit PostgreSQL transaction options.
+// Balance writes need READ COMMITTED so the read after a lock wait sees
+// preceding commits. Fixed-snapshot isolation is supported for reads, but
+// operations requiring a balance lock return core.ErrInvalidInput there.
 func (s *Service) RunInTxWithOptions(ctx context.Context, opts pgx.TxOptions, fn func(*Service) error) error {
 	if s.tx != nil {
 		return fmt.Errorf("ledger: RunInTx: already inside a transaction (nested RunInTx is not supported: it would open an independent transaction from the pool instead of composing with the outer one — call fn's *Service directly instead): %w", core.ErrInvalidInput)
