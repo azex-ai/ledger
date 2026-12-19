@@ -15,8 +15,8 @@ import (
 )
 
 // BalanceTrendsStore implements core.BalanceTrendReader using PostgreSQL.
-// Gap-filling is done at the SQL level via generate_series; today's balance
-// is overridden with the live checkpoint+delta value computed in Go.
+// Sparse daily changes are accumulated in order. Today's balance uses the
+// live checkpoint and delta on the same database snapshot.
 type BalanceTrendsStore struct {
 	pool        *pgxpool.Pool
 	q           *sqlcgen.Queries
@@ -80,15 +80,9 @@ func (s *BalanceTrendsStore) GetBalanceTrends(ctx context.Context, filter core.B
 		}
 		classificationID = d.ID
 	}
-	rows, err := s.q.GetBalanceTrendGapFill(ctx, sqlcgen.GetBalanceTrendGapFillParams{
-		FromDate:         pgtype.Date{Time: from, Valid: true},
-		UntilDate:        pgtype.Date{Time: until, Valid: true},
-		Holder:           filter.AccountHolder,
-		CurrencyID:       cur.ID,
-		ClassificationID: classificationID,
-	})
+	rows, err := balanceHistory(ctx, s.q, filter.AccountHolder, cur.ID, classificationID, from, until)
 	if err != nil {
-		return nil, fmt.Errorf("postgres: balance trends: gap fill query: %w", err)
+		return nil, fmt.Errorf("postgres: balance trends: history: %w", err)
 	}
 
 	var liveBalance decimal.Decimal
@@ -109,37 +103,47 @@ func (s *BalanceTrendsStore) GetBalanceTrends(ctx context.Context, filter core.B
 		}
 	}
 
+	var balance decimal.Decimal
 	points := make([]core.BalanceTrendPoint, 0, len(rows))
-	for _, row := range rows {
-		if !row.Day.Valid {
-			continue
+	for day := from; !day.After(until); day = day.AddDate(0, 0, 1) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		day := time.Date(row.Day.Time.Year(), row.Day.Time.Month(), row.Day.Time.Day(), 0, 0, 0, 0, time.UTC)
-
-		bal, err := numericToDecimal(row.Balance)
-		if err != nil {
-			return nil, fmt.Errorf("postgres: balance trends: convert balance on %s: %w", day.Format("2006-01-02"), err)
+		point := core.BalanceTrendPoint{Date: day}
+		for len(rows) > 0 && rows[0].Day.Time.Equal(day) {
+			row := rows[0]
+			rows = rows[1:]
+			delta, err := numericToDecimal(row.Delta)
+			if err != nil {
+				return nil, fmt.Errorf("postgres: balance trends: delta: %w", err)
+			}
+			in, err := numericToDecimal(row.Inflow)
+			if err != nil {
+				return nil, fmt.Errorf("postgres: balance trends: inflow: %w", err)
+			}
+			out, err := numericToDecimal(row.Outflow)
+			if err != nil {
+				return nil, fmt.Errorf("postgres: balance trends: outflow: %w", err)
+			}
+			balance = balance.Add(delta)
+			point.Inflow = point.Inflow.Add(in)
+			point.Outflow = point.Outflow.Add(out)
 		}
-		inflow, err := numericToDecimal(row.Inflow)
-		if err != nil {
-			return nil, fmt.Errorf("postgres: balance trends: convert inflow on %s: %w", day.Format("2006-01-02"), err)
+		point.Balance = balance
+		if day.Equal(today) {
+			point.Balance = liveBalance
 		}
-		outflow, err := numericToDecimal(row.Outflow)
-		if err != nil {
-			return nil, fmt.Errorf("postgres: balance trends: convert outflow on %s: %w", day.Format("2006-01-02"), err)
-		}
-
-		if includeToday && day.Equal(today) {
-			bal = liveBalance
-		}
-
-		points = append(points, core.BalanceTrendPoint{
-			Date:    day,
-			Balance: bal,
-			Inflow:  inflow,
-			Outflow: outflow,
-		})
+		points = append(points, point)
 	}
-
 	return points, nil
+}
+
+// balanceHistory supplies sparse snapshots, as-of positions and daily totals
+// from the same statement. The first day includes the opening position.
+func balanceHistory(ctx context.Context, q *sqlcgen.Queries, holder, currency, class int64, from, until time.Time) ([]sqlcgen.ListBalanceHistoryRow, error) {
+	return q.ListBalanceHistory(ctx, sqlcgen.ListBalanceHistoryParams{
+		Holder: holder, CurrencyID: currency, ClassificationID: class,
+		FromDate:  pgtype.Date{Time: from.UTC(), Valid: true},
+		UntilDate: pgtype.Date{Time: until.UTC(), Valid: true},
+	})
 }

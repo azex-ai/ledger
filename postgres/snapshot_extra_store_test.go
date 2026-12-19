@@ -31,7 +31,7 @@ func TestSnapshotExtraStore_MergeWithLive_SplicesTodayFromCheckpoint(t *testing.
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
-	_, deps := setupInvariantsFixture(t, pool, ctx)
+	store, deps := setupInvariantsFixture(t, pool, ctx)
 	rollup := postgres.NewRollupAdapter(pool)
 	extra := postgres.NewSnapshotExtraStore(pool)
 
@@ -76,4 +76,27 @@ func TestSnapshotExtraStore_MergeWithLive_SplicesTodayFromCheckpoint(t *testing.
 		"historic day must come from the snapshot table unchanged")
 	assert.True(t, byDate[today.Format("2006-01-02")].Balance.Equal(decimal.NewFromInt(250)),
 		"today must be synthesised from the live checkpoint, not the snapshot table")
+
+	// The rollup worker has not processed this posting yet. Both a holder
+	// with a checkpoint and a new holder must see their live delta.
+	for _, id := range []int64{holder, holder + 1} {
+		_, err := store.PostJournal(ctx, core.JournalInput{
+			JournalTypeUID: deps.JournalType, IdempotencyKey: postgrestest.UniqueKey("after-checkpoint"),
+			Entries: []core.EntryInput{
+				{AccountHolder: id, CurrencyUID: deps.Currency, ClassificationUID: deps.MainWallet, EntryType: core.EntryTypeDebit, Amount: decimal.NewFromInt(5)},
+				{AccountHolder: -id, CurrencyUID: deps.Currency, ClassificationUID: deps.Custodial, EntryType: core.EntryTypeCredit, Amount: decimal.NewFromInt(5)},
+			},
+		})
+		require.NoError(t, err)
+	}
+	future := today.AddDate(0, 0, 1)
+	got, err = extra.MergeWithLive(ctx, holder, deps.Currency, future, future)
+	require.NoError(t, err)
+	assert.Empty(t, got, "today is outside this window")
+	for id, want := range map[int64]string{holder: "255", holder + 1: "5"} {
+		got, err = extra.MergeWithLive(ctx, id, deps.Currency, today, today)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, want, got[0].Balance.String())
+	}
 }

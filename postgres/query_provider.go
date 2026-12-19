@@ -205,28 +205,35 @@ func (s *QueryStore) ListSnapshotsByDateRange(ctx context.Context, holder int64,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.q.ListSnapshotsByDateRange(ctx, sqlcgen.ListSnapshotsByDateRangeParams{
-		AccountHolder: holder,
-		CurrencyID:    cur.ID,
-		StartDate:     pgtype.Date{Time: start, Valid: true},
-		EndDate:       pgtype.Date{Time: end, Valid: true},
-	})
+	return storedSnapshots(ctx, s.q, s.dims, holder, cur.ID, currencyUID, start, end)
+}
+
+func storedSnapshots(ctx context.Context, q *sqlcgen.Queries, dims *dimCache, holder, currencyID int64, currencyUID string, start, end time.Time) ([]core.BalanceSnapshot, error) {
+	rows, err := balanceHistory(ctx, q, holder, currencyID, 0, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list snapshots: %w", err)
 	}
-	result := make([]core.BalanceSnapshot, len(rows))
-	for i, r := range rows {
-		cls, err := s.dims.classByIDOrErr(ctx, s.q, r.ClassificationID)
+	result := make([]core.BalanceSnapshot, 0, len(rows))
+	for _, r := range rows {
+		// Preserve the dates and dimensions actually written by the worker.
+		if !r.Stored {
+			continue
+		}
+		cls, err := dims.classByIDOrErr(ctx, q, r.ClassificationID)
 		if err != nil {
 			return nil, err
 		}
-		result[i] = core.BalanceSnapshot{
-			AccountHolder:     r.AccountHolder,
+		balance, err := numericToDecimal(r.Balance)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: list snapshots: %w", err)
+		}
+		result = append(result, core.BalanceSnapshot{
+			AccountHolder:     holder,
 			CurrencyUID:       currencyUID,
 			ClassificationUID: cls.UID,
-			SnapshotDate:      r.SnapshotDate.Time,
-			Balance:           mustNumericToDecimal(r.Balance),
-		}
+			SnapshotDate:      r.Day.Time,
+			Balance:           balance,
+		})
 	}
 	return result, nil
 }

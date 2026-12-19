@@ -31,12 +31,33 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ## [Unreleased]
 
+### Service.RunInTxWithOptions
+
 Balance-locking writes now require statement-level snapshots. Hosts using
 `Service.RunInTxWithOptions` or a pool default of `REPEATABLE READ` or
 `SERIALIZABLE` must select `pgx.ReadCommitted` for these writes. A transaction
 snapshot can predate an already committed reservation or account freeze,
 even after the lock wait. The ledger returns `core.ErrInvalidInput` before
 such a write. Read-only transactions can keep their previous isolation.
+
+### GetSnapshotBalance and GetBalanceTrends
+
+Use the UTC business date. Point-in-time reads include unchanged positions
+on days when sparse storage skipped their rows. Range queries for stored
+snapshots still return just the dates and classifications the worker wrote.
+Journal activity corrects stale values on those dates. Use the balance
+breakdown for spending decisions.
+
+### Generated PostgreSQL queries
+
+Applications using the supported Go facade need no generated-code changes.
+Direct users of `sqlcgen.Queries.AcquireBalanceLock` must check the affected
+row count. The internal queries `GetBalanceTrendGapFill`,
+`GetBalanceAtForTrendDimension`, `ListBalanceTrendSnapshotStaleness`,
+`GetMaxEntryCreatedAtForDimensionBefore`, `GetMaxEntryCreatedAtForHolderCurrencyBefore`,
+`GetSnapshotBalances`, `ListBalancesAtForHolderCurrency` and
+`ListSnapshotsByDateRange` have been consolidated into `ListBalanceHistory`.
+Use the public snapshot and trend readers to obtain balances.
 
 ## [0.7.0] — 2026-11-26
 

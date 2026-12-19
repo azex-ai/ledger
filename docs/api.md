@@ -1086,7 +1086,9 @@ Response `200 OK`: the report shape is `overall_passed` / `full_coverage` / `run
 
 ### GET /snapshots
 
-Historical daily balance snapshots.
+Historical daily balance snapshots. Sparse storage omits unchanged
+classifications. Each stored row reflects its corrected closing balance.
+Use `GET /balances/trends` for a continuous series.
 
 **Required** query params: `holder`, `currency_uid`, `start` (`YYYY-MM-DD`), `end` (`YYYY-MM-DD`). Returns array of snapshot rows.
 
@@ -1094,9 +1096,12 @@ Historical daily balance snapshots.
 {
   "code": 200,
   "message": null,
-  "data": [
-    {"account_holder": 1001, "currency_uid": "cur-usdt", "classification_uid": "cls-main_wallet", "snapshot_date": "2026-04-16", "balance": "404.50"}
-  ]
+  "data": {
+    "list": [
+      {"account_holder": 1001, "currency_uid": "cur-usdt", "classification_uid": "cls-main_wallet", "snapshot_date": "2026-04-16", "balance": "404.50"}
+    ],
+    "next_cursor": null
+  }
 }
 ```
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -119,97 +121,91 @@ func (s *SnapshotExtraStore) EarliestJournalDate(ctx context.Context) (time.Time
 
 // --- LiveBalanceMerger ---
 
-// MergeWithLive returns snapshots for [startDate, endDate]. When endDate
-// is today or in the future, today's entry is synthesised from live
-// checkpoint balances rather than the snapshot table.
+// MergeWithLive combines the sparse historical rows and today's checkpoint
+// plus entries posted since the checkpoint, on one database snapshot.
 func (s *SnapshotExtraStore) MergeWithLive(ctx context.Context, holder int64, currencyUID string, startDate, endDate time.Time) ([]core.BalanceSnapshot, error) {
+	start := startDate.UTC().Truncate(24 * time.Hour)
+	end := endDate.UTC().Truncate(24 * time.Hour)
+	if end.Before(start) {
+		return nil, fmt.Errorf("postgres: snapshot range: end before start: %w", core.ErrInvalidInput)
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	includeToday := !start.After(today) && !end.Before(today)
+	if includeToday && s.pool != nil {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("postgres: snapshot_extra: begin: %w", err)
+		}
+		defer tx.Rollback(ctx)
+		s = s.WithDB(tx)
+	}
 	cur, err := s.dims.currencyByUIDOrErr(ctx, s.q, currencyUID)
 	if err != nil {
 		return nil, err
 	}
-
-	now := time.Now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-
-	// Clamp query end to yesterday when today falls within range.
-	queryEnd := endDate
-	includeToday := !endDate.Before(today)
+	if start.After(today) {
+		return []core.BalanceSnapshot{}, nil
+	}
 	if includeToday {
-		queryEnd = today.AddDate(0, 0, -1)
+		end = today.AddDate(0, 0, -1)
 	}
-
-	var historicRows []core.BalanceSnapshot
-
-	if !queryEnd.Before(startDate) {
-		rows, err := s.q.ListSnapshotsByDateRange(ctx, sqlcgen.ListSnapshotsByDateRangeParams{
-			AccountHolder: holder,
-			CurrencyID:    cur.ID,
-			StartDate:     pgtype.Date{Time: startDate, Valid: true},
-			EndDate:       pgtype.Date{Time: queryEnd, Valid: true},
-		})
+	var result []core.BalanceSnapshot
+	if !end.Before(start) {
+		result, err = storedSnapshots(ctx, s.q, s.dims, holder, cur.ID, currencyUID, start, end)
 		if err != nil {
-			return nil, fmt.Errorf("postgres: snapshot_extra: list by date range: %w", err)
-		}
-		historicRows = make([]core.BalanceSnapshot, len(rows))
-		for i, r := range rows {
-			cls, err := s.dims.classByIDOrErr(ctx, s.q, r.ClassificationID)
-			if err != nil {
-				return nil, err
-			}
-			historicRows[i] = core.BalanceSnapshot{
-				AccountHolder:     r.AccountHolder,
-				CurrencyUID:       currencyUID,
-				ClassificationUID: cls.UID,
-				SnapshotDate:      r.SnapshotDate.Time,
-				Balance:           mustNumericToDecimal(r.Balance),
-			}
+			return nil, err
 		}
 	}
-
 	if !includeToday {
-		return historicRows, nil
+		return result, nil
 	}
 
-	// Fetch live balances from checkpoints for today.
-	liveRows, err := s.q.GetBalanceCheckpoints(ctx, sqlcgen.GetBalanceCheckpointsParams{
-		AccountHolder: holder,
-		CurrencyID:    cur.ID,
+	// The ordinary balance query discovers dimensions from entries only.
+	// Preserve checkpoint-only positions for archived history in this report.
+	rows, err := s.q.ListComputedBalancesForHolders(ctx, sqlcgen.ListComputedBalancesForHoldersParams{
+		CurrencyID: cur.ID, HolderIds: []int64{holder},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("postgres: snapshot_extra: live balances: %w", err)
 	}
-
-	for _, r := range liveRows {
-		cls, err := s.dims.classByIDOrErr(ctx, s.q, r.ClassificationID)
+	checkpoints, err := s.q.GetBalanceCheckpoints(ctx, sqlcgen.GetBalanceCheckpointsParams{
+		AccountHolder: holder, CurrencyID: cur.ID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: snapshot_extra: checkpoints: %w", err)
+	}
+	live := make(map[int64]pgtype.Numeric, len(rows))
+	for _, cp := range checkpoints {
+		live[cp.ClassificationID] = cp.Balance
+	}
+	for _, row := range rows {
+		live[row.ClassificationID] = row.Balance
+	}
+	for _, id := range slices.Sorted(maps.Keys(live)) {
+		cls, err := s.dims.classByIDOrErr(ctx, s.q, id)
 		if err != nil {
 			return nil, err
 		}
-		historicRows = append(historicRows, core.BalanceSnapshot{
-			AccountHolder:     r.AccountHolder,
-			CurrencyUID:       currencyUID,
-			ClassificationUID: cls.UID,
-			SnapshotDate:      today,
-			Balance:           mustNumericToDecimal(r.Balance),
+		balance, err := numericToDecimal(live[id])
+		if err != nil {
+			return nil, fmt.Errorf("postgres: snapshot_extra: live balance: %w", err)
+		}
+		result = append(result, core.BalanceSnapshot{
+			AccountHolder: holder, CurrencyUID: currencyUID, ClassificationUID: cls.UID,
+			SnapshotDate: today, Balance: balance,
 		})
 	}
 
-	// When no checkpoint exists yet, synthesise a zero balance for each
-	// classification present in historic rows so callers always have today.
-	if len(liveRows) == 0 && len(historicRows) > 0 {
+	// Preserve the zero position for purely historical classifications.
+	if len(live) == 0 {
 		seen := make(map[string]bool)
-		for _, r := range historicRows {
-			if !seen[r.ClassificationUID] {
-				seen[r.ClassificationUID] = true
-				historicRows = append(historicRows, core.BalanceSnapshot{
-					AccountHolder:     holder,
-					CurrencyUID:       currencyUID,
-					ClassificationUID: r.ClassificationUID,
-					SnapshotDate:      today,
-					Balance:           decimal.Zero,
-				})
+		for _, row := range result {
+			if !seen[row.ClassificationUID] {
+				seen[row.ClassificationUID] = true
+				row.SnapshotDate, row.Balance = today, decimal.Zero
+				result = append(result, row)
 			}
 		}
 	}
-
-	return historicRows, nil
+	return result, nil
 }

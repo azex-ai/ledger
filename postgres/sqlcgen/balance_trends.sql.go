@@ -11,104 +11,100 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getBalanceTrendGapFill = `-- name: GetBalanceTrendGapFill :many
-WITH daily_flows AS (
-    SELECT (je.effective_at AT TIME ZONE 'UTC')::date AS day,
+const listBalanceHistory = `-- name: ListBalanceHistory :many
+WITH flows AS (
+    SELECT (je.effective_at AT TIME ZONE 'UTC')::date AS day, je.classification_id,
            SUM(GREATEST(ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0::numeric)) AS inflow,
-           SUM(GREATEST(-ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0::numeric)) AS outflow,
-           MAX(je.created_at) AS written_at
+           SUM(GREATEST(-ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0::numeric)) AS outflow
     FROM journal_entries je
     JOIN classifications c ON c.id = je.classification_id
-    WHERE je.account_holder = $2::bigint
-      AND je.currency_id = $3::bigint
-      AND ($4::bigint = 0 OR je.classification_id = $4::bigint)
-      AND je.effective_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC')
-    GROUP BY 1
+    WHERE je.account_holder = $1::bigint
+      AND je.currency_id = $2::bigint
+      AND ($3::bigint = 0 OR je.classification_id = $3::bigint)
+      AND je.effective_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC')
+    GROUP BY 1, 2
 ),
-snapshots AS (
-    SELECT bs.snapshot_date AS day, SUM(bs.balance) AS balance, MIN(bs.created_at) AS taken_at
+changes AS (
+    SELECT f.day, f.classification_id, f.inflow, f.outflow,
+           f.inflow - f.outflow AS delta, false AS stored
+    FROM flows f
+    UNION ALL
+    -- Sparse snapshots before the first retained posting supply an opening
+    -- position. From that posting on, only the journal moves the balance.
+    -- A snapshot may have been written after a posting it never observed.
+    SELECT bs.snapshot_date, bs.classification_id, 0::numeric, 0::numeric,
+           CASE WHEN first_flow.day IS NULL OR bs.snapshot_date < first_flow.day
+                THEN bs.balance - LAG(bs.balance, 1, 0::numeric)
+                    OVER (PARTITION BY bs.classification_id ORDER BY bs.snapshot_date)
+                ELSE 0::numeric END, true
     FROM balance_snapshots bs
-    WHERE bs.account_holder = $2::bigint
-      AND bs.currency_id = $3::bigint
-      AND ($4::bigint = 0 OR bs.classification_id = $4::bigint)
-      AND bs.snapshot_date <= $5::date
-    GROUP BY bs.snapshot_date
-),
-days AS (
-    SELECT d::date AS day
-    FROM generate_series($1::date::timestamp,
-                         $5::date::timestamp, interval '1 day') d
-    UNION SELECT day FROM daily_flows
-    UNION SELECT day FROM snapshots
+    LEFT JOIN (SELECT classification_id, MIN(day) AS day FROM flows GROUP BY classification_id) first_flow
+      ON first_flow.classification_id = bs.classification_id
+    WHERE bs.account_holder = $1::bigint
+      AND bs.currency_id = $2::bigint
+      AND ($3::bigint = 0 OR bs.classification_id = $3::bigint)
+      AND bs.snapshot_date <= $4::date
 ),
 daily AS (
-    SELECT d.day,
-           COALESCE(f.inflow, 0::numeric) AS inflow,
-           COALESCE(f.outflow, 0::numeric) AS outflow,
-           -- A backdated posting invalidates every older snapshot from
-           -- its business date onwards, including the opening balance.
-           CASE WHEN s.taken_at >= COALESCE(MAX(f.written_at) OVER (ORDER BY d.day), '-infinity'::timestamptz)
-                THEN s.balance END AS closing
-    FROM days d
-    LEFT JOIN daily_flows f ON f.day = d.day
-    LEFT JOIN snapshots s ON s.day = d.day
-),
-periods AS (
-    SELECT day, inflow, outflow, closing, COUNT(closing) OVER (ORDER BY day) AS period
-    FROM daily
-),
-balances AS (
-    -- A fresh snapshot already includes that day's flows. Start there
-    -- and apply each subsequent day's net movement exactly once.
-    SELECT day, inflow, outflow,
-           SUM(COALESCE(closing, inflow - outflow)) OVER (PARTITION BY period ORDER BY day) AS balance
-    FROM periods
+    SELECT GREATEST(ch.day, $5::date) AS day, ch.classification_id,
+           SUM(ch.delta) AS delta,
+           SUM(CASE WHEN ch.day >= $5::date THEN ch.inflow ELSE 0 END) AS inflow,
+           SUM(CASE WHEN ch.day >= $5::date THEN ch.outflow ELSE 0 END) AS outflow,
+           BOOL_OR(ch.stored AND ch.day >= $5::date) AS stored
+    FROM changes ch
+    GROUP BY 1, 2
 )
-SELECT day, balance::numeric AS balance, inflow::numeric AS inflow, outflow::numeric AS outflow
-FROM balances
-WHERE day >= $1::date
-ORDER BY day
+SELECT d.day::date AS day, d.classification_id::bigint AS classification_id,
+       SUM(d.delta) OVER (PARTITION BY d.classification_id ORDER BY d.day)::numeric AS balance,
+       d.delta::numeric AS delta, d.inflow::numeric AS inflow, d.outflow::numeric AS outflow,
+       d.stored::boolean AS stored
+FROM daily d
+ORDER BY d.day, d.classification_id
 `
 
-type GetBalanceTrendGapFillParams struct {
-	FromDate         pgtype.Date `json:"from_date"`
+type ListBalanceHistoryParams struct {
 	Holder           int64       `json:"holder"`
 	CurrencyID       int64       `json:"currency_id"`
 	ClassificationID int64       `json:"classification_id"`
 	UntilDate        pgtype.Date `json:"until_date"`
+	FromDate         pgtype.Date `json:"from_date"`
 }
 
-type GetBalanceTrendGapFillRow struct {
-	Day     pgtype.Date    `json:"day"`
-	Balance pgtype.Numeric `json:"balance"`
-	Inflow  pgtype.Numeric `json:"inflow"`
-	Outflow pgtype.Numeric `json:"outflow"`
+type ListBalanceHistoryRow struct {
+	Day              pgtype.Date    `json:"day"`
+	ClassificationID int64          `json:"classification_id"`
+	Balance          pgtype.Numeric `json:"balance"`
+	Delta            pgtype.Numeric `json:"delta"`
+	Inflow           pgtype.Numeric `json:"inflow"`
+	Outflow          pgtype.Numeric `json:"outflow"`
+	Stored           bool           `json:"stored"`
 }
 
-// Collapse entries and snapshots to UTC days before joining them. A whole
-// currency can have several classifications with different normal sides.
-// Earlier activity seeds the opening balance even when the window starts
-// between snapshots. Each journal entry is visited once, not once per day.
-func (q *Queries) GetBalanceTrendGapFill(ctx context.Context, arg GetBalanceTrendGapFillParams) ([]GetBalanceTrendGapFillRow, error) {
-	rows, err := q.db.Query(ctx, getBalanceTrendGapFill,
-		arg.FromDate,
+// One change per UTC day and classification. Fold earlier changes into the
+// opening balance without counting them as flows on the first requested day.
+func (q *Queries) ListBalanceHistory(ctx context.Context, arg ListBalanceHistoryParams) ([]ListBalanceHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listBalanceHistory,
 		arg.Holder,
 		arg.CurrencyID,
 		arg.ClassificationID,
 		arg.UntilDate,
+		arg.FromDate,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []GetBalanceTrendGapFillRow{}
+	items := []ListBalanceHistoryRow{}
 	for rows.Next() {
-		var i GetBalanceTrendGapFillRow
+		var i ListBalanceHistoryRow
 		if err := rows.Scan(
 			&i.Day,
+			&i.ClassificationID,
 			&i.Balance,
+			&i.Delta,
 			&i.Inflow,
 			&i.Outflow,
+			&i.Stored,
 		); err != nil {
 			return nil, err
 		}

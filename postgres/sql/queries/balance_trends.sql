@@ -1,61 +1,51 @@
--- name: GetBalanceTrendGapFill :many
--- Collapse entries and snapshots to UTC days before joining them. A whole
--- currency can have several classifications with different normal sides.
--- Earlier activity seeds the opening balance even when the window starts
--- between snapshots. Each journal entry is visited once, not once per day.
-WITH daily_flows AS (
-    SELECT (je.effective_at AT TIME ZONE 'UTC')::date AS day,
+-- name: ListBalanceHistory :many
+-- One change per UTC day and classification. Fold earlier changes into the
+-- opening balance without counting them as flows on the first requested day.
+WITH flows AS (
+    SELECT (je.effective_at AT TIME ZONE 'UTC')::date AS day, je.classification_id,
            SUM(GREATEST(ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0::numeric)) AS inflow,
-           SUM(GREATEST(-ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0::numeric)) AS outflow,
-           MAX(je.created_at) AS written_at
+           SUM(GREATEST(-ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0::numeric)) AS outflow
     FROM journal_entries je
     JOIN classifications c ON c.id = je.classification_id
     WHERE je.account_holder = sqlc.arg(holder)::bigint
       AND je.currency_id = sqlc.arg(currency_id)::bigint
       AND (sqlc.arg(classification_id)::bigint = 0 OR je.classification_id = sqlc.arg(classification_id)::bigint)
       AND je.effective_at < ((sqlc.arg(until_date)::date + 1)::timestamp AT TIME ZONE 'UTC')
-    GROUP BY 1
+    GROUP BY 1, 2
 ),
-snapshots AS (
-    SELECT bs.snapshot_date AS day, SUM(bs.balance) AS balance, MIN(bs.created_at) AS taken_at
+changes AS (
+    SELECT f.day, f.classification_id, f.inflow, f.outflow,
+           f.inflow - f.outflow AS delta, false AS stored
+    FROM flows f
+    UNION ALL
+    -- Sparse snapshots before the first retained posting supply an opening
+    -- position. From that posting on, only the journal moves the balance.
+    -- A snapshot may have been written after a posting it never observed.
+    SELECT bs.snapshot_date, bs.classification_id, 0::numeric, 0::numeric,
+           CASE WHEN first_flow.day IS NULL OR bs.snapshot_date < first_flow.day
+                THEN bs.balance - LAG(bs.balance, 1, 0::numeric)
+                    OVER (PARTITION BY bs.classification_id ORDER BY bs.snapshot_date)
+                ELSE 0::numeric END, true
     FROM balance_snapshots bs
+    LEFT JOIN (SELECT classification_id, MIN(day) AS day FROM flows GROUP BY classification_id) first_flow
+      ON first_flow.classification_id = bs.classification_id
     WHERE bs.account_holder = sqlc.arg(holder)::bigint
       AND bs.currency_id = sqlc.arg(currency_id)::bigint
       AND (sqlc.arg(classification_id)::bigint = 0 OR bs.classification_id = sqlc.arg(classification_id)::bigint)
       AND bs.snapshot_date <= sqlc.arg(until_date)::date
-    GROUP BY bs.snapshot_date
-),
-days AS (
-    SELECT d::date AS day
-    FROM generate_series(sqlc.arg(from_date)::date::timestamp,
-                         sqlc.arg(until_date)::date::timestamp, interval '1 day') d
-    UNION SELECT day FROM daily_flows
-    UNION SELECT day FROM snapshots
 ),
 daily AS (
-    SELECT d.day,
-           COALESCE(f.inflow, 0::numeric) AS inflow,
-           COALESCE(f.outflow, 0::numeric) AS outflow,
-           -- A backdated posting invalidates every older snapshot from
-           -- its business date onwards, including the opening balance.
-           CASE WHEN s.taken_at >= COALESCE(MAX(f.written_at) OVER (ORDER BY d.day), '-infinity'::timestamptz)
-                THEN s.balance END AS closing
-    FROM days d
-    LEFT JOIN daily_flows f ON f.day = d.day
-    LEFT JOIN snapshots s ON s.day = d.day
-),
-periods AS (
-    SELECT *, COUNT(closing) OVER (ORDER BY day) AS period
-    FROM daily
-),
-balances AS (
-    -- A fresh snapshot already includes that day's flows. Start there
-    -- and apply each subsequent day's net movement exactly once.
-    SELECT day, inflow, outflow,
-           SUM(COALESCE(closing, inflow - outflow)) OVER (PARTITION BY period ORDER BY day) AS balance
-    FROM periods
+    SELECT GREATEST(ch.day, sqlc.arg(from_date)::date) AS day, ch.classification_id,
+           SUM(ch.delta) AS delta,
+           SUM(CASE WHEN ch.day >= sqlc.arg(from_date)::date THEN ch.inflow ELSE 0 END) AS inflow,
+           SUM(CASE WHEN ch.day >= sqlc.arg(from_date)::date THEN ch.outflow ELSE 0 END) AS outflow,
+           BOOL_OR(ch.stored AND ch.day >= sqlc.arg(from_date)::date) AS stored
+    FROM changes ch
+    GROUP BY 1, 2
 )
-SELECT day, balance::numeric AS balance, inflow::numeric AS inflow, outflow::numeric AS outflow
-FROM balances
-WHERE day >= sqlc.arg(from_date)::date
-ORDER BY day;
+SELECT d.day::date AS day, d.classification_id::bigint AS classification_id,
+       SUM(d.delta) OVER (PARTITION BY d.classification_id ORDER BY d.day)::numeric AS balance,
+       d.delta::numeric AS delta, d.inflow::numeric AS inflow, d.outflow::numeric AS outflow,
+       d.stored::boolean AS stored
+FROM daily d
+ORDER BY d.day, d.classification_id;

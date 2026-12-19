@@ -191,6 +191,44 @@ func TestBalanceTrends_CurrencyTotalAcrossClassifications(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, day, rows[0].Date)
 	assert.Equal(t, "13", rows[0].Balance.String())
+
+	// Only the wallet changes. The sparse snapshot writer skips locked.
+	// The window starts after the last stored value for that classification.
+	next := day.AddDate(0, 0, 2)
+	_, err = store.PostJournal(ctx, core.JournalInput{
+		JournalTypeUID: jt, IdempotencyKey: postgrestest.UniqueKey("wallet-only"), EffectiveAt: next,
+		Entries: []core.EntryInput{
+			{AccountHolder: 42, CurrencyUID: points, ClassificationUID: wallet, EntryType: core.EntryTypeDebit, Amount: decimal.NewFromInt(5)},
+			{AccountHolder: -42, CurrencyUID: points, ClassificationUID: contra, EntryType: core.EntryTypeCredit, Amount: decimal.NewFromInt(5)},
+		},
+	})
+	require.NoError(t, err)
+	sparse := postgres.NewSnapshotExtraStore(pool)
+	for _, snap := range []struct {
+		date    time.Time
+		class   string
+		balance int64
+		written bool
+	}{
+		{day.AddDate(0, 0, 1), locked, 6, true},
+		{next, wallet, 25, true},
+		{next, locked, 6, false},
+	} {
+		written, err := sparse.UpsertSnapshotSparse(ctx, core.BalanceSnapshot{
+			AccountHolder: 42, CurrencyUID: points, ClassificationUID: snap.class, SnapshotDate: snap.date, Balance: decimal.NewFromInt(snap.balance),
+		})
+		require.NoError(t, err)
+		require.Equal(t, snap.written, written)
+	}
+	filter.From, filter.Until = next, next
+	rows, err = trends.GetBalanceTrends(ctx, filter)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "31", rows[0].Balance.String())
+	assert.Equal(t, "5", rows[0].Inflow.String())
+	snapshots, err := adapter.GetSnapshotBalances(ctx, 42, points, next)
+	require.NoError(t, err)
+	assert.Equal(t, "6", findBalance(snapshots, 42, points, locked).String())
 }
 
 func TestBalanceTrends_NoSnapshots(t *testing.T) {
