@@ -37,6 +37,8 @@ below note which artifact a change affects.
 - `@azex/ledger-react` follows hold cursors, keeps pagination available after
   an empty net movement page, and scopes entry caches by holder, currency and
   page size.
+- The dashboard image installs and builds the local SDK workspace before
+  bundling Next.js. The npm lockfile includes patched runtime and build tools.
 
 See the [multi-currency audit](docs/audits/2026-12-19-ledger/README.md)
 for reproduction steps and integration guidance.
