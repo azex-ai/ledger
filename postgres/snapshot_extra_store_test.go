@@ -77,6 +77,36 @@ func TestSnapshotExtraStore_MergeWithLive_SplicesTodayFromCheckpoint(t *testing.
 	assert.True(t, byDate[today.Format("2006-01-02")].Balance.Equal(decimal.NewFromInt(250)),
 		"today must be synthesised from the live checkpoint, not the snapshot table")
 
+	trends := postgres.NewBalanceTrendsStore(pool, store)
+	for _, class := range []string{"", deps.MainWallet} {
+		points, err := trends.GetBalanceTrends(ctx, core.BalanceTrendFilter{
+			AccountHolder: holder, CurrencyUID: deps.Currency, ClassificationUID: class,
+			From: today, Until: today,
+		})
+		require.NoError(t, err)
+		require.Len(t, points, 1)
+		assert.Equal(t, "250", points[0].Balance.String())
+	}
+
+	// An instant just after midnight in Asia is still on the previous UTC day.
+	instant := historicDay.Add(16 * time.Hour).In(time.FixedZone("SGT", 8*3600))
+	for i, sparse := range []bool{false, true} {
+		snap := core.BalanceSnapshot{
+			AccountHolder: holder + 10 + int64(i), CurrencyUID: deps.Currency, ClassificationUID: deps.MainWallet,
+			SnapshotDate: instant, Balance: decimal.NewFromInt(3),
+		}
+		if sparse {
+			ok, err := extra.UpsertSnapshotSparse(ctx, snap)
+			require.NoError(t, err)
+			require.True(t, ok)
+		} else {
+			require.NoError(t, rollup.UpsertSnapshot(ctx, snap))
+		}
+		positions, err := rollup.GetSnapshotBalances(ctx, snap.AccountHolder, deps.Currency, instant)
+		require.NoError(t, err)
+		assert.Len(t, positions, 1)
+	}
+
 	// The rollup worker has not processed this posting yet. Both a holder
 	// with a checkpoint and a new holder must see their live delta.
 	for _, id := range []int64{holder, holder + 1} {

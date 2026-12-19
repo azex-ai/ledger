@@ -63,7 +63,7 @@ func (s *SnapshotExtraStore) UpsertSnapshotSparse(ctx context.Context, snap core
 		AccountHolder:    snap.AccountHolder,
 		CurrencyID:       cur.ID,
 		ClassificationID: cls.ID,
-		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate, Valid: true},
+		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate.UTC(), Valid: true},
 	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("postgres: snapshot_extra: get latest before: %w", err)
@@ -82,7 +82,7 @@ func (s *SnapshotExtraStore) UpsertSnapshotSparse(ctx context.Context, snap core
 		AccountHolder:    snap.AccountHolder,
 		CurrencyID:       cur.ID,
 		ClassificationID: cls.ID,
-		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate, Valid: true},
+		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate.UTC(), Valid: true},
 		Balance:          decimalToNumeric(snap.Balance),
 	}); err != nil {
 		return false, fmt.Errorf("postgres: snapshot_extra: insert snapshot: %w", err)
@@ -160,39 +160,18 @@ func (s *SnapshotExtraStore) MergeWithLive(ctx context.Context, holder int64, cu
 		return result, nil
 	}
 
-	// The ordinary balance query discovers dimensions from entries only.
-	// Preserve checkpoint-only positions for archived history in this report.
-	rows, err := s.q.ListComputedBalancesForHolders(ctx, sqlcgen.ListComputedBalancesForHoldersParams{
-		CurrencyID: cur.ID, HolderIds: []int64{holder},
-	})
+	live, err := liveReportBalances(ctx, s.q, holder, cur.ID)
 	if err != nil {
-		return nil, fmt.Errorf("postgres: snapshot_extra: live balances: %w", err)
-	}
-	checkpoints, err := s.q.GetBalanceCheckpoints(ctx, sqlcgen.GetBalanceCheckpointsParams{
-		AccountHolder: holder, CurrencyID: cur.ID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("postgres: snapshot_extra: checkpoints: %w", err)
-	}
-	live := make(map[int64]pgtype.Numeric, len(rows))
-	for _, cp := range checkpoints {
-		live[cp.ClassificationID] = cp.Balance
-	}
-	for _, row := range rows {
-		live[row.ClassificationID] = row.Balance
+		return nil, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(live)) {
 		cls, err := s.dims.classByIDOrErr(ctx, s.q, id)
 		if err != nil {
 			return nil, err
 		}
-		balance, err := numericToDecimal(live[id])
-		if err != nil {
-			return nil, fmt.Errorf("postgres: snapshot_extra: live balance: %w", err)
-		}
 		result = append(result, core.BalanceSnapshot{
 			AccountHolder: holder, CurrencyUID: currencyUID, ClassificationUID: cls.UID,
-			SnapshotDate: today, Balance: balance,
+			SnapshotDate: today, Balance: live[id],
 		})
 	}
 
@@ -208,4 +187,39 @@ func (s *SnapshotExtraStore) MergeWithLive(ctx context.Context, holder int64, cu
 		}
 	}
 	return result, nil
+}
+
+// liveReportBalances includes archived positions for presentation. Keep
+// reservation verification tied to the entry-derived dimension set.
+func liveReportBalances(ctx context.Context, q *sqlcgen.Queries, holder, currencyID int64) (map[int64]decimal.Decimal, error) {
+	// The ordinary balance query discovers dimensions from entries only.
+	// Preserve checkpoint-only positions for archived history in this report.
+	rows, err := q.ListComputedBalancesForHolders(ctx, sqlcgen.ListComputedBalancesForHoldersParams{
+		CurrencyID: currencyID, HolderIds: []int64{holder},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: live report: live balances: %w", err)
+	}
+	checkpoints, err := q.GetBalanceCheckpoints(ctx, sqlcgen.GetBalanceCheckpointsParams{
+		AccountHolder: holder, CurrencyID: currencyID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: live report: checkpoints: %w", err)
+	}
+	live := make(map[int64]pgtype.Numeric, len(rows))
+	for _, cp := range checkpoints {
+		live[cp.ClassificationID] = cp.Balance
+	}
+	for _, row := range rows {
+		live[row.ClassificationID] = row.Balance
+	}
+	balances := make(map[int64]decimal.Decimal, len(live))
+	for id, raw := range live {
+		balance, err := numericToDecimal(raw)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: live report: classification %d: %w", id, err)
+		}
+		balances[id] = balance
+	}
+	return balances, nil
 }

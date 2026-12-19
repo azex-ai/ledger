@@ -425,7 +425,7 @@ func (a *RollupAdapter) UpsertSnapshot(ctx context.Context, snap core.BalanceSna
 		AccountHolder:    snap.AccountHolder,
 		CurrencyID:       cur.ID,
 		ClassificationID: cls.ID,
-		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate, Valid: true},
+		SnapshotDate:     pgtype.Date{Time: snap.SnapshotDate.UTC(), Valid: true},
 		Balance:          decimalToNumeric(snap.Balance),
 	})
 }

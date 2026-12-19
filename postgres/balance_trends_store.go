@@ -88,12 +88,12 @@ func (s *BalanceTrendsStore) GetBalanceTrends(ctx context.Context, filter core.B
 	var liveBalance decimal.Decimal
 	if includeToday {
 		if filter.ClassificationUID == "" {
-			balances, err := s.ledgerStore.GetBalances(ctx, filter.AccountHolder, filter.CurrencyUID)
+			balances, err := liveReportBalances(ctx, s.q, filter.AccountHolder, cur.ID)
 			if err != nil {
 				return nil, fmt.Errorf("postgres: balance trends: live balances: %w", err)
 			}
 			for _, b := range balances {
-				liveBalance = liveBalance.Add(b.Balance)
+				liveBalance = liveBalance.Add(b)
 			}
 		} else {
 			liveBalance, err = s.ledgerStore.GetBalance(ctx, filter.AccountHolder, filter.CurrencyUID, filter.ClassificationUID)
