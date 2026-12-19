@@ -179,8 +179,9 @@ func TestWebhookDeliverer_ProcessBatch_RecordsFailureStatus(t *testing.T) {
 	lister := &mockSubscriberLister{subs: []WebhookSubscriber{{ID: 9, Name: "sub", URL: srv.URL, Secret: "sec"}}}
 	deliverer := NewWebhookDeliverer(poller, lister, core.NopLogger(), core.NopMetrics())
 
-	_, err := deliverer.ProcessBatch(context.Background(), 10)
+	delivered, err := deliverer.ProcessBatch(context.Background(), 10)
 	require.NoError(t, err)
+	assert.Zero(t, delivered, "scheduling a retry did not deliver this event")
 	require.Len(t, lister.recordedStatuses, 1)
 	assert.Equal(t, int64(9), lister.recordedStatuses[0].subscriberID)
 	assert.Equal(t, http.StatusInternalServerError, lister.recordedStatuses[0].statusCode)
