@@ -75,7 +75,7 @@
     "recharts": "^3.10.1",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.6.0",
-    "viem": "^2.56.0"
+    "viem": "^2.58.14"
   },
   "devDependencies": {
     "@heroui/react": "^3.2.4",
@@ -88,7 +88,7 @@
     "openapi-typescript": "^7",
     "postcss": "^8",
     "tailwindcss": "^4",
-    "tsup": "^8",
+    "tsup": "^9.0.0",
     "typescript": "5.9.3",
     "vitest": "^5.0.0"
   },
