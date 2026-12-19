@@ -208,6 +208,18 @@ func TestSnapshotSelfHeal_AllAsOfReadersAgree(t *testing.T) {
 		}
 	}
 	require.Len(t, truth, 2, "fixture must produce two holder dimensions as of day D")
+	// A corrected closing balance is also the opening balance of a later
+	// window, even if the next daily snapshot has not run yet.
+	for _, start := range []time.Time{day, cutoff} {
+		points, err := trends.GetBalanceTrends(ctx, core.BalanceTrendFilter{
+			AccountHolder: holder, CurrencyUID: curID, From: start, Until: now,
+		})
+		require.NoError(t, err)
+		require.Len(t, points, int(now.Sub(start)/(24*time.Hour))+1)
+		for _, point := range points {
+			assert.Equal(t, "220", point.Balance.String(), "date %s", point.Date)
+		}
+	}
 	assert.True(t, truth[wallet].Equal(decimal.NewFromInt(150)))
 	assert.True(t, truth[pending].Equal(decimal.NewFromInt(70)))
 
