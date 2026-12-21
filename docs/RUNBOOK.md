@@ -33,6 +33,7 @@ this runbook corresponds to a violated or at-risk invariant from that document.
 20. [The external anchor was poisoned (verify welded to TAMPERED)](#20-the-external-anchor-was-poisoned-verify-welded-to-tampered)
 21. [A forged attestation row was appended (discard is time-limited)](#21-a-forged-attestation-row-was-appended-discard-is-time-limited)
 22. [Upgrading across migrations 033 / 034 (period-close order, checkpoint version)](#22-upgrading-across-migrations-033--034-period-close-order-checkpoint-version)
+23. [Pending timeout sweeper: pending money it cannot release](#23-pending-timeout-sweeper-pending-money-it-cannot-release)
 
 Backup & disaster recovery (PITR, RPO/RTO, restore drill) lives in its own
 document: [`DR.md`](./DR.md).
@@ -1641,12 +1642,15 @@ add-on) governs what happens next. **`manual` is the default.**
    reorg — do not act on one source alone.
    ```bash
    # The queue, oldest first: kind, booking_uid, chain_id, tx_hash,
-   # journal_uid, detected_at, last_seen_at.
+   # journal_uid, detected_at, last_seen_at, and the observation state:
+   # tx_included (is the tx on chain, as this deployment last saw it),
+   # state_version, state_changed_at.
    ledger-cli reorgs list
    ```
    ```sql
    -- Or the same anomaly joined to the booking it names.
    SELECT r.kind, r.tx_hash, r.detected_at, r.last_seen_at,
+          r.tx_included, r.state_version, r.state_changed_at,
           b.uid, b.account_holder, b.currency_id, b.amount, b.status, b.channel_ref
    FROM deposit_reorgs r
    JOIN bookings b ON b.uid = r.booking_uid
@@ -1667,20 +1671,39 @@ add-on) governs what happens next. **`manual` is the default.**
    record — the correction lives in the journal, not the booking (I-2's
    append-only rule applies here exactly as it does everywhere else).
 4. **If the transaction reappears** (re-mined, same effect) before you've
-   posted a reversal: no action needed, this was a false alarm — file it as
-   one for tuning the recheck window/confirmation threshold if it recurs.
+   posted a reversal: no reversal needed, this was a false alarm. Close it
+   out (step 5) with a note saying so, and file it for tuning the recheck
+   window/confirmation threshold if it recurs. If the transaction leaves the
+   chain again later, the next detection opens a **new** row for the same
+   booking. Your closed row and note stay as history.
 5. **Close the anomaly out.** Nothing else will: the transaction is still
    off chain after you reverse it, so the recheck loop keeps finding the
    anomaly true and keeps re-alerting — every tick, forever — until an
    operator says what was done about it.
    ```bash
    ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg \
+     --state-version <state_version from reorgs list> \
      --note "reversed journal <uid>, verified absent on <explorer/second RPC>"
    ```
    `--note` is required: it is the only record of why an alert stopped
    firing, and "we looked at it" must be distinguishable from "somebody
-   silenced it". A second `resolve` on the same anomaly affects zero rows
+   silenced it". `--state-version` is required too. Copy it from
+   `reorgs list` for the row you decided on. It moves only when the recheck
+   records the opposite conclusion about the transaction (`tx_included`
+   flips: back on chain, or gone again); the recheck re-observing the same
+   thing every tick moves `last_seen_at` but not `state_version`, so taking
+   your time between list and resolve is fine. If it did flip since you
+   listed, the close-out is refused (`conflict`) and the row stays open:
+   re-list, look at the new `tx_included`, and decide again. A run of
+   conflicts on one row means the reader is flapping (a lagging node
+   answering "not found"), which is itself worth fixing before closing. A
+   second `resolve` on an anomaly that is already closed affects zero rows
    and reports not-found rather than overwriting the first operator's note.
+   Once the booking's journal is **fully** reversed, later detections of the
+   still-missing transaction do not reopen the anomaly. Without a full
+   reversal (no reversal, or only a partial one), any later detection opens
+   a new row, because a credit still stands on a transaction that is not on
+   chain.
 6. File the incident per the after-action checklist below regardless of
    outcome — a `manual`-policy deep reorg alert firing at all is worth
    understanding (chain instability, RPC provider issue, or a confirmation
@@ -2679,6 +2702,98 @@ release only applies when the row still has the version the worker read.
   (`ledger_app` holds no DELETE on the table). If an owner-run cleanup does
   delete rows, the recreated rows draw new versions from the sequence, so a
   worker in flight cannot match them; no rollup stop is required for that.
+
+---
+
+## 23. Pending timeout sweeper: pending money it cannot release
+
+**Signal**: `ledger_pending_expiry_blocked` (gauge, `core.Metrics.PendingExpiryBlocked`)
+stays above zero for longer than the sweeper's threshold. It is sampled on
+every `ExpirePendingOlderThan` call and capped at 1000.
+
+**What it means** (I-72): the sweeper releases only pending money it can
+prove is older than the threshold. `ConfirmPending` / `CancelPending` name
+an amount, not a deposit, so it charges every confirm and cancel to the
+oldest pending credit. A deposit that never confirms, on a dimension whose
+holder keeps depositing at least as much within every threshold-long window
+and has those confirmed, is therefore never released: the new deposits'
+confirmations are charged to the old one, and the new deposits are
+protected. The money sits in `pending`, overstating the pending liability,
+and the user sees it as an in-flight deposit forever. Nothing is released in
+error; this is the side the sweeper reports instead of guarantees.
+
+A single reading is not an incident: a dimension whose old deposit merely
+confirmed **after** the cutoff also matches until that confirmation is older
+than the threshold. Act on dimensions that stay listed across sweeps.
+
+### Confirm
+
+```bash
+# Same threshold the deployment passes to ExpirePendingOlderThan.
+ledger-cli pending blocked --older-than 24h
+# -> account_holder, currency_uid, balance, held_at_cutoff.
+#    LEAST(balance, held_at_cutoff) is the most that can be stuck.
+```
+
+Then find **which** deposit it is -- the ledger cannot tell, pending is
+fungible. List the dimension's pending journals and match them against the
+deposits your system (the one calling `AddPending`) knows to have settled:
+
+```sql
+SELECT j.uid, jt.code, j.created_at, je.entry_type, je.amount, j.idempotency_key
+FROM journal_entries je
+JOIN journals j       ON j.id = je.journal_id
+JOIN journal_types jt ON jt.id = j.journal_type_id
+JOIN classifications c ON c.id = je.classification_id AND c.code = 'pending'
+JOIN currencies cur   ON cur.id = je.currency_id
+WHERE je.account_holder = <holder> AND cur.uid = '<currency_uid>'
+ORDER BY j.id;
+```
+
+A `deposit_pending` whose idempotency key / metadata names a deposit your
+upstream reports as failed, dropped or never arrived is the stuck one.
+
+### Resolution
+
+Release it by hand with `CancelPending` for that deposit's amount, with a
+reason that names it (the sweeper's own releases use the
+`pending:expire:` prefix, which is reserved -- use your own key):
+
+```go
+_, err := svc.PendingBalanceWriter().CancelPending(ctx, core.CancelPendingInput{
+    AccountHolder:  <holder>,
+    CurrencyUID:    "<currency_uid>",
+    Amount:         decimal.RequireFromString("<amount>"),
+    Reason:         "stuck pending: deposit <ref> never arrived (verified <source>)",
+    IdempotencyKey: "ops:pending-cancel:<deposit ref>",
+    Source:         "operator",
+})
+```
+
+The next sweep drops the dimension from the gauge. If the deposit actually
+settled and only the confirm was never sent, send the `ConfirmPending`
+instead -- same effect on the gauge, and the holder gets the money.
+
+The permanent fix (confirms and cancels that name the deposit journal they
+settle) is a planned API change, not available yet.
+
+### Migration 036 on a large deployment
+
+036 adds `idx_entries_classification_account` on `journal_entries`, which the
+sweeper's queries need to avoid a full-ledger scan per call. Applied by the
+migration it builds under a SHARE lock per partition, blocking journal
+posting while each builds. To avoid that, pre-build it before the release
+(the migration's `IF NOT EXISTS` then does nothing):
+
+```sql
+CREATE INDEX idx_entries_classification_account
+    ON ONLY journal_entries (classification_id, account_holder, currency_id);
+-- for each partition <p> of journal_entries (\d+ journal_entries lists them):
+CREATE INDEX CONCURRENTLY <p>_classification_account
+    ON <p> (classification_id, account_holder, currency_id);
+ALTER INDEX idx_entries_classification_account
+    ATTACH PARTITION <p>_classification_account;
+```
 
 ---
 

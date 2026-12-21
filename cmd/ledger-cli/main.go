@@ -29,6 +29,7 @@
 //   - Un-stick a rollup queue item (`ledger-cli rollup reset-claim --id <id>`).
 //   - Triage deposits the ledger refused to book (`ledger-cli dead-letters list`).
 //   - Work the deposit chain-anomaly queue (`ledger-cli reorgs list` / `reorgs resolve`).
+//   - Find pending deposits the timeout sweeper cannot release (`ledger-cli pending blocked`).
 //
 // Build:
 //
@@ -48,8 +49,9 @@
 //	ledger-cli rollup reset-claim --id <id>
 //	ledger-cli dead-letters list --limit 20
 //	ledger-cli dead-letters show --uid <uid>
+//	ledger-cli pending blocked --older-than 24h
 //	ledger-cli reorgs list
-//	ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg --note "reversed per RUNBOOK 12"
+//	ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg --state-version <n from list> --note "reversed per RUNBOOK 12"
 package main
 
 import (
@@ -111,6 +113,7 @@ commands:
   rollup          rollup queue admin (reset-claim)
   dead-letters    deposits the ledger refused to book, and never scanned again (list, show)
   reorgs          deposit chain anomalies awaiting an operator's close-out (list, resolve)
+  pending         pending deposits the timeout sweeper cannot release (blocked)
   config-history  forensic trail: who changed account policies / config tables / reconcile scan cursors, and when
 
 env:
@@ -257,6 +260,8 @@ func run(args []string) error {
 		return cmdDeadLetters(ctx, pool, rest)
 	case "reorgs":
 		return cmdReorgs(ctx, pool, rest)
+	case "pending":
+		return cmdPending(ctx, pool, rest)
 	case "config-history":
 		return cmdConfigHistory(ctx, svc, rest)
 	default:
@@ -604,7 +609,7 @@ to replay one after fixing its cause (needs the chain config, so not this tool):
 func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 	const usage = `usage:
   ledger-cli reorgs list [--limit N]
-  ledger-cli reorgs resolve --booking-uid <uid> --kind <deep_reorg|shallow_reorg_failed> --note "<what you did>"`
+  ledger-cli reorgs resolve --booking-uid <uid> --kind <deep_reorg|shallow_reorg_failed> --state-version <N from list> --note "<what you did>"`
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -626,6 +631,7 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 		bookingUID := fs.String("booking-uid", "", "the anomaly's booking uid (from `reorgs list`)")
 		kind := fs.String("kind", "", "deep_reorg | shallow_reorg_failed")
 		note := fs.String("note", "", "what was done about it -- recorded on the row, required")
+		stateVersion := fs.Int64("state-version", 0, "the row's state_version from `reorgs list` -- the on-chain/off-chain conclusion this decision is based on, required")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -641,12 +647,56 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 		if *kind != core.ReorgKindDeepReorg && *kind != core.ReorgKindShallowReorgFailed {
 			return fmt.Errorf("--kind must be %q or %q", core.ReorgKindDeepReorg, core.ReorgKindShallowReorgFailed)
 		}
-		if err := store.ResolveReorg(ctx, *kind, *bookingUID, *note); err != nil {
+		if *stateVersion <= 0 {
+			// The close-out is a compare-and-set on the observation state it
+			// was decided on: if the recheck has since recorded the opposite
+			// conclusion (tx back on chain, or gone again), it is refused
+			// (core.ErrConflict) instead of silencing evidence the operator
+			// never looked at (F5, 2026-12-21 race audit). Repeated ticks
+			// that see the same thing do not move it.
+			return errors.New("--state-version is required: copy state_version from `reorgs list` for the row you decided on")
+		}
+		if err := store.ResolveReorg(ctx, *kind, *bookingUID, *note, *stateVersion); err != nil {
 			return err
 		}
 		return jsonOut(map[string]any{"resolved": true, "booking_uid": *bookingUID, "kind": *kind, "resolution": *note})
 	default:
 		return fmt.Errorf("unknown reorgs subcommand %q\n\n%s", args[0], usage)
+	}
+}
+
+// cmdPending is the operator surface for the pending timeout sweeper's blind
+// spot (review-deposit R-2, I-72): dimensions holding pending money older
+// than the threshold that the sweeper will not release, because pending is
+// fungible and newer deposits' confirmations are charged to the old one.
+// core.Metrics.PendingExpiryBlocked counts them; this names them. Read-only:
+// the release itself is a CancelPending an operator decides on (RUNBOOK
+// "Pending timeout sweeper").
+func cmdPending(ctx context.Context, pool *pgxpool.Pool, args []string) error {
+	const usage = `usage:
+  ledger-cli pending blocked --older-than <duration, the sweeper's threshold>`
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	switch args[0] {
+	case "blocked":
+		fs := flag.NewFlagSet("pending blocked", flag.ExitOnError)
+		olderThan := fs.Duration("older-than", 0, "the threshold the deployment passes to ExpirePendingOlderThan (e.g. 24h), required")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *olderThan <= 0 {
+			return errors.New("--older-than is required: pass the same threshold the timeout sweeper runs with")
+		}
+		ls := postgres.NewLedgerStore(pool)
+		store := postgres.NewPendingStore(pool, ls, postgres.NewClassificationStore(pool), nil)
+		list, err := store.ListPendingExpiryBlocked(ctx, *olderThan)
+		if err != nil {
+			return err
+		}
+		return jsonOut(map[string]any{"list": list})
+	default:
+		return fmt.Errorf("unknown pending subcommand %q\n\n%s", args[0], usage)
 	}
 }
 

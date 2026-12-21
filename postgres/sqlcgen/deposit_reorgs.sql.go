@@ -12,7 +12,7 @@ import (
 )
 
 const getOpenDepositReorg = `-- name: GetOpenDepositReorg :one
-SELECT id, uid, kind, booking_uid, chain_id, tx_hash, journal_uid, detected_at, last_seen_at, resolved_at, resolution FROM deposit_reorgs
+SELECT id, uid, kind, booking_uid, chain_id, tx_hash, journal_uid, detected_at, last_seen_at, resolved_at, resolution, tx_included, state_version, state_changed_at FROM deposit_reorgs
 WHERE booking_uid = $1 AND kind = $2 AND resolved_at <= 'epoch'
 `
 
@@ -36,12 +36,31 @@ func (q *Queries) GetOpenDepositReorg(ctx context.Context, arg GetOpenDepositReo
 		&i.LastSeenAt,
 		&i.ResolvedAt,
 		&i.Resolution,
+		&i.TxIncluded,
+		&i.StateVersion,
+		&i.StateChangedAt,
 	)
 	return i, err
 }
 
+const journalFullyReversed = `-- name: JournalFullyReversed :one
+SELECT COALESCE((SELECT SUM(r.total_debit) FROM journals r WHERE r.reversal_of = j.id), 0) >= j.total_debit AS fully_reversed
+FROM journals j
+WHERE j.uid = $1::uuid
+`
+
+// Whether reversal journals (reversal_of = this journal) add up to the whole
+// original amount. A partial reversal (ReverseJournalFraction) is NOT fully
+// reversed: the rest of the credit still stands.
+func (q *Queries) JournalFullyReversed(ctx context.Context, journalUid pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, journalFullyReversed, journalUid)
+	var fully_reversed bool
+	err := row.Scan(&fully_reversed)
+	return fully_reversed, err
+}
+
 const listOpenDepositReorgs = `-- name: ListOpenDepositReorgs :many
-SELECT id, uid, kind, booking_uid, chain_id, tx_hash, journal_uid, detected_at, last_seen_at, resolved_at, resolution FROM deposit_reorgs
+SELECT id, uid, kind, booking_uid, chain_id, tx_hash, journal_uid, detected_at, last_seen_at, resolved_at, resolution, tx_included, state_version, state_changed_at FROM deposit_reorgs
 WHERE resolved_at <= 'epoch'
 ORDER BY id ASC
 LIMIT $1
@@ -69,6 +88,9 @@ func (q *Queries) ListOpenDepositReorgs(ctx context.Context, limit int32) ([]Dep
 			&i.LastSeenAt,
 			&i.ResolvedAt,
 			&i.Resolution,
+			&i.TxIncluded,
+			&i.StateVersion,
+			&i.StateChangedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -80,12 +102,23 @@ func (q *Queries) ListOpenDepositReorgs(ctx context.Context, limit int32) ([]Dep
 	return items, nil
 }
 
-const recordDepositReorg = `-- name: RecordDepositReorg :one
+const recordDepositReorg = `-- name: RecordDepositReorg :execrows
 INSERT INTO deposit_reorgs (uid, kind, booking_uid, chain_id, tx_hash, journal_uid)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (booking_uid, kind) DO UPDATE SET
-    last_seen_at = now()
-RETURNING id, uid, kind, booking_uid, chain_id, tx_hash, journal_uid, detected_at, last_seen_at, resolved_at, resolution
+SELECT $1::uuid, $2::text, $3::uuid,
+       $4::bigint, $5::text, $6::text
+WHERE NOT (
+        $7::boolean
+    AND NOT EXISTS (SELECT 1 FROM deposit_reorgs o
+                    WHERE o.booking_uid = $3::uuid
+                      AND o.kind = $2::text
+                      AND o.resolved_at <= 'epoch')
+    AND EXISTS (SELECT 1 FROM deposit_reorgs r
+                WHERE r.booking_uid = $3::uuid
+                  AND r.kind = $2::text
+                  AND r.resolved_at > 'epoch')
+)
+ON CONFLICT (booking_uid, kind) WHERE resolved_at <= 'epoch' DO UPDATE SET
+    last_seen_at = GREATEST(now(), deposit_reorgs.last_seen_at + interval '1 microsecond')
 `
 
 type RecordDepositReorgParams struct {
@@ -95,56 +128,121 @@ type RecordDepositReorgParams struct {
 	ChainID    int64       `json:"chain_id"`
 	TxHash     string      `json:"tx_hash"`
 	JournalUid string      `json:"journal_uid"`
+	Handled    bool        `json:"handled"`
 }
 
-// Upsert on (booking_uid, kind): the first detection opens the row, every
-// later detection only bumps last_seen_at, so "still observable on chain"
-// and "first noticed at" stay separate facts. Deliberately does NOT clear
-// resolved_at -- reopening a closed-out anomaly is an operator decision, not
-// something a recheck tick may do behind their back.
-func (q *Queries) RecordDepositReorg(ctx context.Context, arg RecordDepositReorgParams) (DepositReorg, error) {
-	row := q.db.QueryRow(ctx, recordDepositReorg,
+// One detection of an anomaly (F5, 2026-12-21 race audit; migration 035).
+//
+//   - An OPEN row for (booking_uid, kind) exists: bump its last_seen_at,
+//     strictly -- never to a value <= the current one, even when two
+//     detections share a transaction timestamp -- so "still observed" stays
+//     distinguishable from "nobody has looked". It does NOT touch the row's
+//     observation state (tx_included / state_version): seeing the same
+//     thing again is not new evidence, and ResolveDepositReorg's
+//     compare-and-set is on state_version (review-deposit R-1). Flips are
+//     recorded by RecordDepositReorgObservation.
+//   - No open row: open a new one. That includes the case where an operator
+//     already resolved an earlier episode: the anomaly is observable again,
+//     and a resolved row is invisible to HasOpenReorg / ListOpenReorgs, so a
+//     bump on it (the old behaviour) dropped the detection on the floor.
+//   - Except when the ledger itself shows the earlier episode was handled:
+//     the caller passes handled = TRUE (postgres.DepositReorgStore decides
+//     it -- for a deep reorg, the credited journal is fully reversed) and
+//     there is a resolved episode and no open one. That is the expected end
+//     state after on-call follows RUNBOOK §12: the tx stays off chain, the
+//     recheck keeps saying so until the booking leaves its window, and
+//     reopening on every tick would make resolving impossible.
+//
+// Zero rows affected = the handled case, nothing written. The INSERT ...
+// SELECT reads the open/resolved probes in the statement's snapshot; if a
+// resolve commits between that snapshot and the insert, the speculative
+// insert no longer conflicts with the (now resolved) row and a new episode
+// opens -- the loud side of the race, never the silent one.
+func (q *Queries) RecordDepositReorg(ctx context.Context, arg RecordDepositReorgParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordDepositReorg,
 		arg.Uid,
 		arg.Kind,
 		arg.BookingUid,
 		arg.ChainID,
 		arg.TxHash,
 		arg.JournalUid,
+		arg.Handled,
 	)
-	var i DepositReorg
-	err := row.Scan(
-		&i.ID,
-		&i.Uid,
-		&i.Kind,
-		&i.BookingUid,
-		&i.ChainID,
-		&i.TxHash,
-		&i.JournalUid,
-		&i.DetectedAt,
-		&i.LastSeenAt,
-		&i.ResolvedAt,
-		&i.Resolution,
-	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordDepositReorgObservation = `-- name: RecordDepositReorgObservation :execrows
+UPDATE deposit_reorgs
+SET tx_included      = $1::boolean,
+    state_version    = nextval('deposit_reorgs_state_version_seq'),
+    state_changed_at = now()
+WHERE booking_uid = $2::uuid
+  AND kind = $3::text
+  AND resolved_at <= 'epoch'
+  AND tx_included <> $1::boolean
+`
+
+type RecordDepositReorgObservationParams struct {
+	TxIncluded bool        `json:"tx_included"`
+	BookingUid pgtype.UUID `json:"booking_uid"`
+	Kind       string      `json:"kind"`
+}
+
+// Records the conclusion of one recheck of an OPEN anomaly: is its
+// transaction on the canonical chain. Only a FLIP writes anything -- it sets
+// tx_included, draws a new state_version and stamps state_changed_at. The
+// same conclusion again affects zero rows, so a recheck tick that saw
+// nothing new cannot invalidate an operator's pending close-out
+// (review-deposit R-1), while one that saw the opposite does (F5).
+// Resolved episodes are history and are never touched.
+func (q *Queries) RecordDepositReorgObservation(ctx context.Context, arg RecordDepositReorgObservationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordDepositReorgObservation, arg.TxIncluded, arg.BookingUid, arg.Kind)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resolveDepositReorg = `-- name: ResolveDepositReorg :execrows
 UPDATE deposit_reorgs
-SET resolved_at = now(), resolution = $3
-WHERE booking_uid = $1 AND kind = $2 AND resolved_at <= 'epoch'
+SET resolved_at = now(), resolution = $1::text
+WHERE booking_uid = $2::uuid
+  AND kind = $3::text
+  AND resolved_at <= 'epoch'
+  AND state_version = $4::bigint
 `
 
 type ResolveDepositReorgParams struct {
-	BookingUid pgtype.UUID `json:"booking_uid"`
-	Kind       string      `json:"kind"`
-	Resolution string      `json:"resolution"`
+	Resolution       string      `json:"resolution"`
+	BookingUid       pgtype.UUID `json:"booking_uid"`
+	Kind             string      `json:"kind"`
+	SeenStateVersion int64       `json:"seen_state_version"`
 }
 
 // Closing out is idempotent by being conditional on the row still being
 // open: a second resolve affects zero rows instead of overwriting the first
 // operator's timestamp and note.
+//
+// It is also a compare-and-set on the observation state (F5): the operator
+// passes the state_version of the row they decided on, and if the recheck
+// has since recorded the opposite conclusion (on chain <-> off chain) the
+// version moved and the row is not closed -- their decision predates the
+// newest evidence. Equality, not <=: the version names exactly which
+// (episode, conclusion) the decision was about, and versions come from one
+// table-wide sequence, so one copied from an older episode never matches a
+// newer one. Repeated detections of the same conclusion leave the version
+// alone (R-1). Zero rows; the store tells "nothing open" from "state moved"
+// apart.
 func (q *Queries) ResolveDepositReorg(ctx context.Context, arg ResolveDepositReorgParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolveDepositReorg, arg.BookingUid, arg.Kind, arg.Resolution)
+	result, err := q.db.Exec(ctx, resolveDepositReorg,
+		arg.Resolution,
+		arg.BookingUid,
+		arg.Kind,
+		arg.SeenStateVersion,
+	)
 	if err != nil {
 		return 0, err
 	}

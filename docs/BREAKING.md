@@ -226,6 +226,89 @@ including case variants of the field name, return HTTP 400.
 Pass a nonzero holder and a currency UID. Queries with incomplete filters
 stay disabled. Use the same page size on the server and client for hydration.
 
+### `postgres.DepositReorgStore.ResolveReorg` takes the `state_version` it was decided on; `ledger-cli reorgs resolve` needs `--state-version`; `service.ReorgRecorder` gains `RecordReorgObservation`
+
+`ResolveReorg(ctx, kind, bookingUID, resolution, seenStateVersion int64)`.
+Pass the `StateVersion` of the row you decided on, as returned by
+`ListOpenReorgs`. It changes only when the recheck records the opposite
+conclusion about the transaction (on chain <-> off chain); repeated
+detections of the same conclusion leave it alone, so a close-out goes
+through unless what it was decided on has flipped. If it has, the call
+returns `core.ErrConflict` and the row stays open: re-list and decide again.
+The comparison is exact, and versions are unique across all rows, so a
+version copied from an older episode never closes a newer one. A
+non-positive version is `core.ErrInvalidInput`. Nothing open is still
+`core.ErrNotFound`. On the CLI, add `--state-version <N>` copied from
+`reorgs list`.
+
+`core.DepositReorg` gains `TxIncluded`, `StateVersion` and `StateChangedAt`
+(JSON `tx_included`, `state_version`, `state_changed_at`).
+
+`service.ReorgRecorder` gains
+`RecordReorgObservation(ctx, kind, bookingUID string, txIncluded bool) error`,
+called by the recheck on every observation of an open anomaly; only a flip of
+the conclusion is written. `postgres.DepositReorgStore` implements it. A
+custom `ReorgRecorder` must add it: without flips recorded, a close-out
+decided on "tx back on chain" cannot be refused when the tx leaves again.
+
+Behaviour, with migration 035 (`035_deposit_reorgs_reopen`, run it with the
+release): a detection after a close-out now opens a **new** `deposit_reorgs`
+row for the same `(booking_uid, kind)` instead of bumping the closed one. The
+only exception is a deep reorg whose journal is fully reversed. One booking
+can therefore have several rows, at most one of them open. Code that read
+`(booking_uid, kind)` as a unique key over all rows must filter on
+`resolved_at <= 'epoch'` or pick the newest row. `RecordReorg` advances
+`last_seen_at` strictly on every detection; that column is no longer what a
+close-out is compared against. Migration 035 also adds `tx_included`,
+`state_version` (own sequence) and `state_changed_at`. Migration 035's down script fails
+once any `(booking, kind)` has two rows; it does not delete close-out
+history. See I-63.
+
+### `postgres.PendingStore.ExpirePendingOlderThan`: releases only stale pending money, new key format
+
+The sweeper now releases, per `(holder, currency)`, the pending balance minus
+what journals created within the threshold added to it. Before, it released
+the oldest `deposit_pending` journal's amount (capped at the balance), and
+that could be a fresh deposit's money. The returned count is releases this
+call **posted**; replays are no longer counted. Expiry journals are keyed
+`pending:expire:holder=<h>:currency=<uid>:through_entry=<id>`, not
+`pending:expire:journal=<id>`. Both forms are inside the reserved
+`pending:expire:` prefix. Anything that parsed the old key to find "the
+expired deposit" must stop: a release is not tied to one deposit. See I-72.
+
+### `core.Metrics` gains `PendingExpiryBlocked(count int64)`; migration 036
+
+A `core.Metrics` implementation that does not embed `core.NoopMetrics` must
+add `PendingExpiryBlocked(count int64)`. It is a gauge sampled on every
+`ExpirePendingOlderThan` call: pending dimensions holding money older than
+the threshold that the sweeper cannot release (I-72's liveness limit).
+`observability.PrometheusMetrics` exports it as
+`ledger_pending_expiry_blocked`. Alert on it staying above zero for longer
+than the sweep threshold; RUNBOOK §23 is the procedure.
+
+`postgres.PendingStore` gains `WithMetrics` and `ListPendingExpiryBlocked`
+(also `ledger-cli pending blocked`); `ledger.New` wires the metrics. The
+sweeper now takes its cutoff from the database clock instead of the process
+clock, and retries a dimension that moved under it up to three times in the
+same call.
+
+Migration 036 (`036_entries_classification_account_index`) adds
+`idx_entries_classification_account` on `journal_entries`. Applied by the
+migration it blocks journal posting while each partition's index builds; on
+a large deployment pre-build it as RUNBOOK §23 shows.
+
+### Generated PostgreSQL queries: pending expiry and deposit reorgs
+
+`sqlcgen.Queries.ListPendingJournalsOlderThan` (with
+`ListPendingJournalsOlderThanParams` / `ListPendingJournalsOlderThanRow`) is
+replaced by `ListPendingExpiryCandidates` and `GetPendingExpiryState`.
+`sqlcgen.Queries.RecordDepositReorg` returns `(int64, error)`; its params gain
+`Handled`. `sqlcgen.ResolveDepositReorgParams` gains `SeenStateVersion`.
+`sqlcgen.DepositReorg` gains `TxIncluded`, `StateVersion`, `StateChangedAt`.
+New: `JournalFullyReversed`, `RecordDepositReorgObservation`,
+`ListPendingExpiryBlocked`, `PendingExpiryCutoff`.
+`ListPendingExpiryCandidates` was rewritten (same parameters and row). Use the `postgres` store methods instead.
+
 ### Generated PostgreSQL queries
 
 Applications using the supported Go facade need no generated-code changes.

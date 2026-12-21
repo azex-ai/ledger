@@ -1,0 +1,39 @@
+-- 036: index journal_entries by (classification_id, account_holder,
+-- currency_id) for the pending timeout sweeper (review-deposit R-4,
+-- 2026-12-21 race audit).
+--
+-- ListPendingExpiryCandidates / ListPendingExpiryBlocked (pending.sql) need
+-- every pending dimension's balance. The only index that could serve "all
+-- entries of one classification" was idx_entries_account_id (account_holder,
+-- currency_id, classification_id, id), whose leading columns are exactly the
+-- ones this read does not have -- so each sweep call read the whole of
+-- journal_entries (every classification), and the query's journals join read
+-- the whole of journals on top. Both grow with the ledger, not with pending.
+-- With this index the balance half reads only the pending classification's
+-- entries; the queries were rewritten in the same change so the freshness
+-- half reads only journals created inside the threshold (idx_journals_created)
+-- and the deposit-scope check is a per-dimension probe. The EXPLAIN before /
+-- after is in the race audit's fix-deposit-2/report.md.
+--
+-- journal_entries is partitioned by created_at; an index created on the
+-- partitioned parent is created on every existing partition and inherited by
+-- every future one (same note as 023).
+--
+-- Plain CREATE INDEX, not CONCURRENTLY: golang-migrate runs each migration in
+-- a transaction and CONCURRENTLY cannot run inside one (the note 015 and 023
+-- carry), and PostgreSQL does not build an index CONCURRENTLY on a
+-- partitioned parent at all. It takes a SHARE lock on each partition while
+-- that partition's index builds, which blocks writes (journal posting) for
+-- the duration. On a large deployment, pre-build it out of band, then apply
+-- this migration -- IF NOT EXISTS makes it a no-op on a pre-built index:
+--
+--   CREATE INDEX idx_entries_classification_account
+--       ON ONLY journal_entries (classification_id, account_holder, currency_id);
+--   -- for each partition p:
+--   CREATE INDEX CONCURRENTLY <p>_classification_account
+--       ON <p> (classification_id, account_holder, currency_id);
+--   ALTER INDEX idx_entries_classification_account ATTACH PARTITION <p>_classification_account;
+--
+-- (docs/RUNBOOK.md, "Pending timeout sweeper", has the same recipe.)
+CREATE INDEX IF NOT EXISTS idx_entries_classification_account
+    ON journal_entries (classification_id, account_holder, currency_id);

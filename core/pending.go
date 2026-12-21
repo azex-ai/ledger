@@ -37,10 +37,35 @@ type PendingBalanceWriter interface {
 // pending classification for longer than the supplied threshold.
 //
 // Implementations should process a bounded batch per call (e.g. 1 000 rows)
-// and be safe to call concurrently — each cancellation uses its own idempotency
-// key derived from the originating journal ID.
+// and be safe to call concurrently. They must release only pending money
+// older than the threshold — never a deposit still inside it — and must be
+// able to sweep the same (holder, currency) again after an earlier expiry
+// (I-72). The returned count is the releases the call posted.
+//
+// The guarantee is one-sided. Because ConfirmPending / CancelPending name an
+// amount and not a deposit, an implementation that never releases fresh
+// money cannot always tell an old deposit that is stuck from one that was
+// settled: postgres.PendingStore misses a never-confirmed deposit on a
+// dimension that keeps receiving confirmed deposits, and reports such
+// dimensions through Metrics.PendingExpiryBlocked instead (I-72).
 type PendingTimeoutSweeper interface {
 	ExpirePendingOlderThan(ctx context.Context, threshold time.Duration) (int, error)
+}
+
+// PendingExpiryBlocked is one (holder, currency) pending dimension the
+// timeout sweeper cannot release although it held pending money older than
+// the threshold (I-72's liveness limit, review-deposit R-2): the money the
+// dimension held at the cutoff is still partly there, but every drain since
+// is charged to the oldest credit first, so nothing counts as stale.
+//
+// LEAST(Balance, HeldAtCutoff) bounds what may be stuck. Pending is fungible,
+// so the ledger cannot say which deposit it is; RUNBOOK "Pending timeout
+// sweeper" says how to find out and release it by hand.
+type PendingExpiryBlocked struct {
+	AccountHolder int64           `json:"account_holder"`
+	CurrencyUID   string          `json:"currency_uid"`
+	Balance       decimal.Decimal `json:"balance"`
+	HeldAtCutoff  decimal.Decimal `json:"held_at_cutoff"`
 }
 
 // AddPendingInput is the input to AddPending.

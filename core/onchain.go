@@ -241,7 +241,21 @@ type DepositReorg struct {
 	TxHash     string    `json:"tx_hash"`
 	JournalUID string    `json:"journal_uid"`
 	DetectedAt time.Time `json:"detected_at"`
+	// LastSeenAt advances on every recheck that still observes the anomaly
+	// ("still true" vs "nobody has looked since"). It is NOT what a close-out
+	// is checked against -- see StateVersion.
 	LastSeenAt time.Time `json:"last_seen_at"`
+	// TxIncluded is the latest observed conclusion: whether the anomaly's
+	// transaction is on the canonical chain. Both kinds open on a miss
+	// (false); the recheck records every flip.
+	TxIncluded bool `json:"tx_included"`
+	// StateVersion changes only when TxIncluded flips (and is set when the
+	// episode opens); values are unique across all rows. It is the
+	// compare-and-set token for closing out: pass it to ResolveReorg, which
+	// refuses with ErrConflict if the conclusion has flipped since.
+	StateVersion int64 `json:"state_version"`
+	// StateChangedAt is when StateVersion last changed.
+	StateChangedAt time.Time `json:"state_changed_at"`
 	// ResolvedAt is the Unix epoch while the anomaly is open (the repo's
 	// no-NULL convention), and the closing timestamp once an operator
 	// resolved it. Use IsOpen rather than comparing timestamps at call sites.

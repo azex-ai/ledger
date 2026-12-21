@@ -423,17 +423,100 @@ func TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow(t *testing.T) {
 	assert.True(t, stillOpen[0].LastSeenAt.After(firstSeen),
 		"re-observation must move last_seen_at, so 'still true' is distinguishable from 'nobody looked'")
 
+	// The tick saw the same thing again (still off chain): last_seen_at moved,
+	// the observation state did not -- so a close-out decided on the FIRST
+	// listing still goes through (review-deposit R-1: the CAS used to be on
+	// last_seen_at, and every tick refused it).
+	assert.Equal(t, open[0].StateVersion, stillOpen[0].StateVersion,
+		"an unchanged conclusion must not move the close-out's compare-and-set token")
+	assert.False(t, stillOpen[0].TxIncluded)
+
 	// Only an operator takes it off the queue.
-	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed manually per RUNBOOK §12"))
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed manually per RUNBOOK §12", open[0].StateVersion))
 	afterResolve, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, afterResolve)
 
-	// A recheck after resolution must not silently reopen it.
+	// A recheck after resolution must not silently reopen it: the booking is
+	// outside the window and the row is closed, so nothing observes it again.
+	// (A detection that DOES arrive after a close-out opens a new episode
+	// unless the credit is fully reversed -- postgres/deposit_reorg_reopen_test.go.)
 	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
 	afterRecheck, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, afterRecheck, "reopening a closed-out anomaly is an operator decision, not a tick's")
+}
+
+// TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips drives
+// the real recheck path through F5's scenario. The tx leaves the chain (row
+// opens), comes back, and leaves again; each FLIP moves the row's
+// state_version, and a close-out decided on the version before a flip is
+// refused -- in particular the operator who saw "back on chain" and closes
+// it as a false alarm while the tx has just left again. Ticks that see the
+// same thing again move nothing (review-deposit R-1).
+func TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips(t *testing.T) {
+	const (
+		chainID = int64(1)
+		token   = "0xusdttoken"
+		txHash  = "0xflipflop"
+	)
+	chains := chainSetWithToken(chainID, token, "USDT-flip", 1)
+	h := setupOnchain(t, chains, []string{"USDT-flip"}, service.WithReorgRecheckWindow(50))
+	ctx := context.Background()
+
+	da, err := h.svc.EnsureDepositAddress(ctx, 8602)
+	require.NoError(t, err)
+	h.reader.setLatestBlock(chainID, 1000)
+	booking, err := h.svc.IngestDeposit(ctx, core.DepositSighting{
+		ChainID: chainID, TxHash: txHash, TxLogSeq: 0, Token: token,
+		From: "0xsender", To: da.Address, Amount: decimal.RequireFromString("100"),
+		Confirmations: 5, BlockNumber: 990,
+	})
+	require.NoError(t, err)
+	require.Equal(t, core.Status("confirmed"), booking.Status)
+
+	openRow := func() core.DepositReorg {
+		t.Helper()
+		open, err := h.reorgs.ListOpenReorgs(ctx, 10)
+		require.NoError(t, err)
+		require.Len(t, open, 1)
+		return open[0]
+	}
+
+	h.reader.setIncluded(chainID, txHash, false)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	offChain := openRow()
+	require.False(t, offChain.TxIncluded)
+
+	// Back on chain: a flip.
+	h.reader.setIncluded(chainID, txHash, true)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	back := openRow()
+	require.True(t, back.TxIncluded)
+	require.NotEqual(t, offChain.StateVersion, back.StateVersion)
+	err = h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed", offChain.StateVersion)
+	require.ErrorIs(t, err, core.ErrConflict, "decided on 'off chain', but the tx has come back since")
+
+	// Same conclusion again: nothing moves.
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	require.Equal(t, back.StateVersion, openRow().StateVersion)
+
+	// The operator saw it back and is about to close it as a false alarm --
+	// and the tx leaves again first. That close-out must be refused.
+	h.reader.setIncluded(chainID, txHash, false)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	gone := openRow()
+	require.False(t, gone.TxIncluded)
+	require.NotEqual(t, back.StateVersion, gone.StateVersion)
+	err = h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "false alarm: tx back on chain", back.StateVersion)
+	require.ErrorIs(t, err, core.ErrConflict)
+	gone2 := openRow()
+	assert.Equal(t, gone.UID, gone2.UID, "a refused close-out leaves the same row open")
+
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed per RUNBOOK §12", gone.StateVersion))
+	open, err := h.reorgs.ListOpenReorgs(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, open)
 }
 
 // TestOnchain_Run_RefusesChainReaderWithoutReorgRecorder is the other half of

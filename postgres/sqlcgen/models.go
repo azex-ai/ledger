@@ -173,17 +173,20 @@ type DepositAddress struct {
 }
 
 type DepositReorg struct {
-	ID         int64       `json:"id"`
-	Uid        pgtype.UUID `json:"uid"`
-	Kind       string      `json:"kind"`
-	BookingUid pgtype.UUID `json:"booking_uid"`
-	ChainID    int64       `json:"chain_id"`
-	TxHash     string      `json:"tx_hash"`
-	JournalUid string      `json:"journal_uid"`
-	DetectedAt time.Time   `json:"detected_at"`
-	LastSeenAt time.Time   `json:"last_seen_at"`
-	ResolvedAt time.Time   `json:"resolved_at"`
-	Resolution string      `json:"resolution"`
+	ID             int64       `json:"id"`
+	Uid            pgtype.UUID `json:"uid"`
+	Kind           string      `json:"kind"`
+	BookingUid     pgtype.UUID `json:"booking_uid"`
+	ChainID        int64       `json:"chain_id"`
+	TxHash         string      `json:"tx_hash"`
+	JournalUid     string      `json:"journal_uid"`
+	DetectedAt     time.Time   `json:"detected_at"`
+	LastSeenAt     time.Time   `json:"last_seen_at"`
+	ResolvedAt     time.Time   `json:"resolved_at"`
+	Resolution     string      `json:"resolution"`
+	TxIncluded     bool        `json:"tx_included"`
+	StateVersion   int64       `json:"state_version"`
+	StateChangedAt time.Time   `json:"state_changed_at"`
 }
 
 type EntryAttestation struct {

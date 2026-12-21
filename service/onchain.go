@@ -93,9 +93,16 @@ type DeadLetterRecorder interface {
 // the log retention period, and only an operator's explicit resolution takes
 // it off the queue.
 type ReorgRecorder interface {
-	// RecordReorg opens the anomaly, or bumps an existing one's last-seen
-	// timestamp. Idempotent per (kind, bookingUID).
+	// RecordReorg opens the anomaly, or bumps an existing open one's
+	// last-seen timestamp. Idempotent per (kind, bookingUID) while open.
 	RecordReorg(ctx context.Context, kind, bookingUID string, chainID int64, txHash, journalUID string) error
+	// RecordReorgObservation records whether an open anomaly's transaction
+	// was just observed on the canonical chain. Only a change of that
+	// conclusion is written: it moves the row's state version, which is what
+	// an operator's close-out is compared against, so a recheck that saw the
+	// opposite of what the operator decided on refuses the close-out, while
+	// one that saw the same thing again does not (F5 / review-deposit R-1).
+	RecordReorgObservation(ctx context.Context, kind, bookingUID string, txIncluded bool) error
 	// ListOpenReorgs returns the oldest unresolved anomalies.
 	ListOpenReorgs(ctx context.Context, limit int32) ([]core.DepositReorg, error)
 }
@@ -2849,6 +2856,21 @@ func (o *Onchain) recordReorgAnomaly(ctx context.Context, kind, bookingUID strin
 	}
 }
 
+// recordReorgObservation records whether an open anomaly's transaction is
+// on chain, as just observed. Only a flip is persisted (ReorgRecorder); the
+// call is made on every observation so the flip is never missed. A write
+// failure is logged, not returned, for the same reason as
+// recordReorgAnomaly: the recheck must go on to the next anomaly.
+func (o *Onchain) recordReorgObservation(ctx context.Context, kind, bookingUID string, chainID int64, txHash string, txIncluded bool) {
+	if o.deps.ReorgRecorder == nil {
+		return // recordReorgAnomaly already says so loudly
+	}
+	if err := o.deps.ReorgRecorder.RecordReorgObservation(ctx, kind, bookingUID, txIncluded); err != nil {
+		o.log().Error("service: onchain: record chain anomaly observation failed",
+			"kind", kind, "booking_uid", bookingUID, "chain_id", chainID, "tx_hash", txHash, "tx_included", txIncluded, "error", err)
+	}
+}
+
 // --- confirmed deposit deep-reorg recheck ---
 
 func (o *Onchain) recheckConfirmedDeposits(ctx context.Context) error {
@@ -2923,6 +2945,12 @@ func (o *Onchain) recheckOpenAnomalies(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("reorg recheck: anomaly %s: tx included on chain %d: %w", a.UID, a.ChainID, err))
 			continue
 		}
+		// Every successful observation is offered to the store; only a flip
+		// of the conclusion is written, and that flip is what refuses an
+		// operator close-out decided on the opposite view (F5). Repeated
+		// identical observations below still bump last_seen_at, which no
+		// close-out is compared against (review-deposit R-1).
+		o.recordReorgObservation(ctx, a.Kind, a.BookingUID, a.ChainID, a.TxHash, included)
 		switch {
 		case a.Kind == core.ReorgKindDeepReorg && !included:
 			o.log().Warn("service: onchain: deposit.reorg_unresolved: confirmed deposit's tx is still off chain",
@@ -2998,6 +3026,10 @@ func (o *Onchain) handleReorg(ctx context.Context, b *core.Booking, chainID int6
 	// line either.
 	_, txHash, _, _, _ := parseDepositMeta(b.Metadata)
 	o.recordReorgAnomaly(ctx, core.ReorgKindDeepReorg, b.UID, chainID, txHash, b.JournalUID)
+	// An open row may have last recorded the tx back on chain; this
+	// in-window detection is the opposite conclusion and must flip it (a new
+	// row already opens with tx_included = false, so this is then a no-op).
+	o.recordReorgObservation(ctx, core.ReorgKindDeepReorg, b.UID, chainID, txHash, false)
 
 	if o.reorgPolicy != core.ReorgPolicyAutoReverse {
 		// Manual (default): alert plus the durable row above; on-call

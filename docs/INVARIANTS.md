@@ -17,8 +17,8 @@ codebase for the **Pinned by** identifier to find the test that pins it.
   by a unique `idempotency_key`.
 - **Migration numbers**: the schema's 53 original migrations were squashed into
   a single `001_baseline` (commit `4740c74`), and numbering restarted from
-  `002`. `postgres/sql/migrations/` today holds `001_baseline` through `032`.
-  Sections below that cite a number above `032` — or a pre-squash *filename*
+  `002`. `postgres/sql/migrations/` today holds `001_baseline` through `036`.
+  Sections below that cite a number above `036` — or a pre-squash *filename*
   such as `045_mutation_guards` — are recording history that now survives only
   in git and inside `001_baseline`; the mechanism they describe is in the
   baseline. Where a low number is cited with a filename, the filename is what
@@ -7074,7 +7074,10 @@ a hole exactly where forensics needs it most.
 a chain reader is configured; the recheck path records
 `core.ReorgKindDeepReorg` anomalies through it before alerting;
 `service.WithReorgRecheckWindow` only bounds how long the booking is
-re-examined, never how long the record is kept.
+re-examined, never how long the record is kept. The close-out half:
+`postgres.DepositReorgStore.ResolveReorg` (compare-and-set on
+`state_version`) and `postgres.DepositReorgStore.RecordReorgObservation`
+(writes only a flip), migration 035.
 
 **Pinned by**:
 - `service.TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow` -- the
@@ -7083,6 +7086,64 @@ re-examined, never how long the record is kept.
 - `service.TestOnchain_Run_RefusesChainReaderWithoutReorgRecorder` -- the
   wiring half: a chain reader with no recorder is `core.ErrInvalidInput` at
   startup.
+
+**Closing out does not end visibility of an anomaly that is still
+happening** (F5, 2026-12-21 race audit). A row is one *episode*: at most one
+row per `(booking, kind)` is open (migration 035 narrowed the unique index
+to open rows), and a detection that finds no open row opens a new one, also
+after an operator resolved an earlier episode, whose row and note stay
+untouched. The single exception is a deep reorg whose credited journal is
+fully reversed (reversal journals summing to its whole amount): that is the
+RUNBOOK §12 end state, in which the transaction stays off chain and the
+recheck keeps saying so until the booking leaves its window. A partial
+reversal does not count. `postgres.DepositReorgStore.ResolveReorg` is a
+compare-and-set on the row's **observation state**, not on how recently it
+was observed: each open row carries `tx_included` (the latest conclusion: is
+the transaction on the canonical chain) and a `state_version` that moves only
+when that conclusion flips (values drawn from one table-wide sequence). The
+recheck offers every observation of an open anomaly to
+`RecordReorgObservation`, which writes only a flip. A close-out decided on a
+version the recheck has since overturned -- the operator saw the tx back on
+chain and closes it as a false alarm while it has just left again, or the
+reverse -- is refused with `core.ErrConflict` and the row stays open; a
+close-out decided on a conclusion that still holds goes through, however
+many ticks re-observed it in between. `last_seen_at` still advances strictly
+on every detection, so "still true" stays distinguishable from "nobody has
+looked", but it is not new evidence and no close-out is compared against it
+(review-deposit R-1: comparing on it refused nearly every close-out in
+normal operation, because the recheck bumps every open deep reorg each
+interval). Before this, a detection after close-out only bumped
+`last_seen_at` on the resolved row and a resolve never looked at what had
+been observed since. Either way the row left the open queue, and once the
+booking was outside the recheck window nothing looked at it again.
+
+What the compare-and-set cannot see: a flip the recheck never observed. If
+the operator checks an explorer that already shows the tx back while this
+deployment's reader has not seen it yet, there is no recorded flip to
+refuse on; the close-out goes through on the conclusion the ledger has.
+Conversely a reader that flaps (a lagging node answering "not found")
+records flips, and each one refuses a pending close-out until re-listed.
+
+- `postgres.TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled`
+  -- reopen as a new episode (history kept) for an unreversed and for a
+  half-reversed deep reorg and for `shallow_reorg_failed`; stay closed when
+  the credit is fully reversed.
+- `postgres.TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange` --
+  R-1: list, three ticks that see the same conclusion, resolve with the
+  listed version: succeeds.
+- `postgres.TestDepositReorgStore_ResolveRefusedWhenTheConclusionFlipped`
+  -- a close-out decided before a recorded flip is `ErrConflict`, the row
+  stays open, the same conclusion again does not move the version, and the
+  current version closes it.
+- `postgres.TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne`
+  -- a version copied from a closed episode does not close the reopened one.
+- `postgres.TestDepositReorgStore_ConcurrentResolveAndRecheck` -- 30 rounds
+  racing a resolve against a recheck that flips the conclusion (whichever
+  commits first, the anomaly ends up open), and 30 against one that does not
+  (the close-out always succeeds).
+- `service.TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips`
+  -- the same through `service.Onchain`'s real recheck: off chain, back,
+  gone again; each flip refuses the close-out decided before it.
 
 ## I-64: What a deposit confirmation may mint is bounded by entries that verified — never by `balance_checkpoints`, and never by entries alone
 
@@ -7217,10 +7278,9 @@ The query is `RecomputeCheckpointFromEntries` in
 `postgres.CheckpointIntegrityStore.RecomputeBalance` and
 `postgres.ReserverStore.sumAvailableFromEntriesWithQueries` so that
 "entries-only recompute" has one implementation.
-`postgres.PendingStore.ExpirePendingOlderThan` deliberately keeps a
-checkpoint-based pre-filter: it is lock-free, it only chooses which rows to
-attempt and caps the amount, and the decision that moves money is
-`CancelPending`'s own check — both tampering directions there fail closed.
+`postgres.PendingStore.ExpirePendingOlderThan` sizes its release from
+entries alone too (`GetPendingExpiryState`, I-72), re-reads it under the
+balance lock, and still passes through the same E gate before posting.
 
 **Pinned by**:
 - `postgres.TestConfirmPending_RejectsInflatedCheckpoint` — step 1, driven
@@ -8254,3 +8314,93 @@ refusal of invalid values.
   transfer's identity first, the honest ingestion dead-letters under
   `identity_already_booked`, names the booking in the way, counts it, and
   keeps the sighting for the replay.
+
+## I-72: The pending timeout sweeper releases only pending money older than its threshold
+
+**Rule**: `postgres.PendingStore.ExpirePendingOlderThan(threshold)` releases,
+per `(holder, currency)` pending dimension, at most
+
+    stale = pending balance − what journals created within `threshold` added to it
+
+and posts nothing when that is not positive. Pending balances are fungible
+per dimension: `ConfirmPending` and `CancelPending` name an amount, not a
+deposit. So the sweeper attributes every drain to the oldest pending credit
+first, and a credit younger than the threshold is protected in full. Every
+figure is summed from `journal_entries` (I-64), not from
+`balance_checkpoints`; the threshold is measured on the database clock, the
+clock `journals.created_at` is stamped with.
+
+**Liveness limit -- the sweeper can miss money it should release, and not
+just late.** If a drain was really meant for a newer deposit, the older
+deposit becomes releasable only after a whole threshold-long window in which
+the dimension receives no new pending credit. A deposit that never confirms,
+on a dimension whose holder keeps depositing at least as much as it within
+every threshold-long window and has those deposits confirmed, is **never**
+released: their confirmations are charged to it while they themselves stay
+protected. The guarantee is one-sided -- never release money younger than
+the threshold -- and the other side is reported, not guaranteed: every sweep
+samples `core.Metrics.PendingExpiryBlocked` (dimensions that held pending
+money at the cutoff, still hold pending money, and have nothing stale), and
+`postgres.PendingStore.ListPendingExpiryBlocked` / `ledger-cli pending
+blocked` name them with `LEAST(balance, held_at_cutoff)` as the bound on what
+is stuck. Releasing such money is an operator's `CancelPending` (RUNBOOK,
+"Pending timeout sweeper"). Removing the limit needs confirms and cancels
+that name the deposit journal they settle; they do not today.
+
+Each release is keyed by the dimension state it drained,
+`pending:expire:holder=<h>:currency=<uid>:through_entry=<newest entry id>`.
+Before posting, that state is re-read under the dimension's balance lock as a
+compare-and-set. If anything was posted in between, nothing is posted on that
+attempt; the dimension is re-read and retried a bounded number of times, then
+left for the next sweep. Two concurrent sweeps therefore
+post one release between them, and a dimension that was swept once is swept
+again when more of its money goes stale. The candidate query lists only
+dimensions with a positive stale amount, so "call until 0 is returned" ends,
+and drained dimensions cannot fill the 1 000-row page.
+
+**Why**: F7 of the 2026-12-21 race audit
+(`lab/runs/26-12-21-ledger-race-audit/db-concurrency/report.md`). The sweeper
+used to pick the **oldest** `deposit_pending` journal of each dimension,
+settled or not, and release `min(its amount, aggregate pending balance)`. An
+old deposit confirmed long ago plus a new one still inside its window made
+the sweeper release the new deposit's money in the old one's name. The
+expiry key was `pending:expire:journal=<oldest id>`, which never changes for
+a dimension. Every later sweep of that dimension replayed the first release,
+or conflicted with it when the amount differed, so a deposit that really
+timed out later stayed pending for good.
+
+**Enforced by**: `postgres.PendingStore.ExpirePendingOlderThan`, through
+the generated `sqlcgen.Queries.ListPendingExpiryCandidates`,
+`sqlcgen.Queries.GetPendingExpiryState` and
+`sqlcgen.Queries.PendingExpiryCutoff` (`postgres/sql/queries/pending.sql`);
+the liveness limit is reported through `sqlcgen.Queries.ListPendingExpiryBlocked`
+and `core.Metrics.PendingExpiryBlocked`. The candidate query reads balances
+through migration 036's `idx_entries_classification_account` and the
+freshness term from recent journals only, so a sweep does not scan the whole
+ledger.
+Its per-dimension step, `expireDimension`, passes the compare-and-set to
+`checkPendingBalanceAndPost` as the `underLock` hook. The hook runs after the balance locks and before the
+idempotency recheck and the E gate.
+
+**Pinned by**:
+- `postgres.TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettled`
+  -- the audit's reproduction. An old deposit is confirmed and a fresh one is
+  pending; the sweep releases nothing.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_PartialSettleCancelsOnlyStaleRemainder`
+  -- 100 old, 30 confirmed, 50 fresh. The sweep releases 70 and leaves 50.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_SweepsSameDimensionAgainAfterFirstExpiry`
+  -- a second stale deposit on an already-swept dimension is released, and a
+  drained dimension is not reported again.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_ConcurrentSweepsCancelOnce`
+  -- 8 concurrent sweeps produce exactly one release journal, one reported
+  expiry and no error.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending`
+  -- the liveness limit, pinned as a limit: an old deposit that never
+  confirms plus a fresh, confirmed one of the same size. Nothing is released,
+  the dimension is counted by the gauge and listed with its bound, an
+  ordinary active depositor is not, and the operator's `CancelPending`
+  clears it.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit`
+  -- three sweeps racing a confirm of the stale deposit and a fresh deposit
+  on 12 dimensions: the stale amount leaves exactly once, the fresh one
+  never; both commit orders occur.

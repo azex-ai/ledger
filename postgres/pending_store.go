@@ -50,6 +50,10 @@ type PendingStore struct {
 	// and there is nothing a verifier could confirm -- see ConfirmPending
 	// and I-64 for what that costs.
 	verifiedBalance core.VerifiedBalanceReader
+	// metrics receives the sweeper's blocked-dimension gauge
+	// (core.Metrics.PendingExpiryBlocked). Never nil: NewPendingStore
+	// defaults it to a no-op, WithMetrics replaces it.
+	metrics core.Metrics
 }
 
 // NewPendingStore constructs a PendingStore. It performs no I/O and cannot
@@ -79,6 +83,7 @@ func NewPendingStore(pool *pgxpool.Pool, ledger *LedgerStore, classStore *Classi
 		ledger:          ledger,
 		classStore:      classStore,
 		verifiedBalance: verifiedBalance,
+		metrics:         core.NopMetrics(),
 	}
 }
 
@@ -99,7 +104,19 @@ func (s *PendingStore) WithDB(db DBTX, ledger *LedgerStore, classStore *Classifi
 		ledger:          ledger,
 		classStore:      classStore,
 		verifiedBalance: s.verifiedBalance,
+		metrics:         s.metrics,
 	}
+}
+
+// WithMetrics returns a copy of the store that reports to m (nil keeps the
+// current collector). The only signal it emits is
+// core.Metrics.PendingExpiryBlocked, from ExpirePendingOlderThan.
+func (s *PendingStore) WithMetrics(m core.Metrics) *PendingStore {
+	out := *s
+	if m != nil {
+		out.metrics = m
+	}
+	return &out
 }
 
 // AddPending moves funds into the pending classification (two-phase step 1).
@@ -243,7 +260,7 @@ func (s *PendingStore) ConfirmPending(ctx context.Context, in core.ConfirmPendin
 		verifiedPendingBase = &verified
 	}
 
-	return s.checkPendingBalanceAndPost(ctx, "pending: confirm", in.AccountHolder, in.CurrencyUID, clsIDs.pending, in.Amount, input, verifiedPendingBase)
+	return s.checkPendingBalanceAndPost(ctx, "pending: confirm", in.AccountHolder, in.CurrencyUID, clsIDs.pending, in.Amount, input, verifiedPendingBase, nil)
 }
 
 // CancelPending reverses a pending deposit (two-phase step 2 — cancel path).
@@ -291,7 +308,7 @@ func (s *PendingStore) CancelPending(ctx context.Context, in core.CancelPendingI
 	// call) to refuse an operation whose worst case is refusing itself. The
 	// entries-only E term still applies: a forged checkpoint cannot inflate
 	// what may be cancelled.
-	return s.checkPendingBalanceAndPost(ctx, "pending: cancel", in.AccountHolder, in.CurrencyUID, clsIDs.pending, in.Amount, input, nil)
+	return s.checkPendingBalanceAndPost(ctx, "pending: cancel", in.AccountHolder, in.CurrencyUID, clsIDs.pending, in.Amount, input, nil, nil)
 }
 
 // checkPendingBalanceAndPost serializes the (holder, currency_id) balance with
@@ -307,6 +324,16 @@ func (s *PendingStore) CancelPending(ctx context.Context, in core.CancelPendingI
 // opened, and the gate below takes the minimum of it and the under-lock
 // entries-only recompute. Nil (CancelPending always, ConfirmPending on a
 // deployment with no Attestor) leaves the gate at E alone.
+//
+// underLock, when non-nil, runs right after the balance locks are granted and
+// BEFORE the idempotency recheck. It is the timeout sweeper's compare-and-set
+// (ExpirePendingOlderThan): the sweeper sized and keyed its release from an
+// unlocked read, and underLock re-reads the dimension under the lock and
+// returns errPendingExpiryStateMoved when anything was posted to it in
+// between. It runs before the recheck because the sweeper's key embeds the
+// state it was computed from, so finding that key already posted is itself
+// proof that the state moved -- reaching the recheck would only turn a stale
+// read into an ErrConflict.
 //
 // Signing: in pool mode this method owns its own transaction the same way
 // LedgerStore.PostJournal's pool-mode branch does, so it follows the same
@@ -332,6 +359,7 @@ func (s *PendingStore) checkPendingBalanceAndPost(
 	required decimal.Decimal,
 	input core.JournalInput,
 	verifiedPendingBase *decimal.Decimal,
+	underLock func(qtx *sqlcgen.Queries, currencyID int64) error,
 ) (*core.Journal, error) {
 	run := func(qtx *sqlcgen.Queries, ledger *LedgerStore, authorized *core.AuthorizedJournal) (*core.Journal, error) {
 		cur, err := ledger.dims.currencyByUIDOrErr(ctx, qtx, currencyUID)
@@ -379,6 +407,11 @@ func (s *PendingStore) checkPendingBalanceAndPost(
 		}
 		if err := acquireBalanceLocks(ctx, qtx, pairs); err != nil {
 			return nil, fmt.Errorf("%s: %w", errPrefix, err)
+		}
+		if underLock != nil {
+			if err := underLock(qtx, cur.ID); err != nil {
+				return nil, fmt.Errorf("%s: %w", errPrefix, err)
+			}
 		}
 		// Idempotency recheck UNDER the balance lock (I-3): the caller's
 		// pre-check ran before the lock, so a retry racing its original
@@ -606,15 +639,54 @@ func (s *PendingStore) buildCancelPendingJournalInput(in core.CancelPendingInput
 	}
 }
 
-// ExpirePendingOlderThan finds all user accounts with a pending balance
-// originating from journals created more than [threshold] ago and cancels
-// them by posting compensating journals.
+// errPendingExpiryStateMoved is the timeout sweeper's "stand down" signal:
+// an entry was posted to the dimension between the unlocked read that sized
+// the release and the locked re-read. Not an error to the caller -- the next
+// sweep re-reads and acts on the new state.
+var errPendingExpiryStateMoved = errors.New("pending dimension changed since it was read")
+
+// ExpirePendingOlderThan releases pending money that has outlived
+// [threshold], by posting compensating deposit_release_pending journals.
 //
-// At most 1 000 accounts are processed per call.  The caller (cron / worker)
-// is responsible for calling this repeatedly until 0 is returned.
+// What is released per (holder, currency) is its STALE pending amount: the
+// pending balance minus everything journals created within [threshold] added
+// to it. Pending balances are fungible per dimension -- ConfirmPending and
+// CancelPending name an amount, not a deposit -- so the sweeper attributes
+// every drain to the oldest pending credit first. A deposit still inside its
+// validity window is therefore never released, however earlier drains were
+// really meant (F7, 2026-12-21 race audit: the sweeper used to pick the
+// oldest deposit_pending journal of the dimension, settled or not, and
+// release min(its amount, the aggregate balance) -- i.e. fresh deposits).
 //
-// Returns the count of accounts expired, and any partial error (errors from
-// individual cancellations are aggregated, not fatal — the sweeper is
+// The price is liveness, and it is not bounded (review-deposit R-2, I-72):
+// if a drain was in fact meant for a newer deposit, the older one is released
+// only once a whole [threshold] passes in which the dimension receives no
+// new pending credit. A deposit that never confirms, on a dimension whose
+// holder keeps depositing and confirming within [threshold], is therefore
+// NEVER released -- the newer deposits' confirmations are charged to it while
+// they themselves stay protected. Such dimensions are counted on every call
+// (core.Metrics.PendingExpiryBlocked) and listed by ListPendingExpiryBlocked;
+// releasing them is an operator's CancelPending (RUNBOOK "Pending timeout
+// sweeper"). Fixing it for good needs confirms and cancels that name the
+// deposit they settle, which they do not.
+//
+// Each release is keyed by the exact dimension state it drained (holder,
+// currency, newest entry id), and that state is re-read under the balance
+// lock before posting. If anything moved, that attempt posts nothing and the
+// dimension is re-read, up to pendingExpiryAttempts times, before it is left
+// for the next call. Two
+// sweepers racing over one dimension therefore post one release
+// between them, and a dimension swept once is swept again when more of its
+// pending money goes stale -- the previous key, derived from the oldest
+// deposit_pending journal, never changed and replayed (or conflicted) on
+// every later sweep of the same dimension, forever.
+//
+// At most 1 000 dimensions are processed per call; only dimensions with
+// stale money are listed, so the caller (cron / worker) can call this until 0
+// is returned.
+//
+// Returns the count of releases posted, and any partial error (errors from
+// individual dimensions are aggregated, not fatal -- the sweeper is
 // idempotent on retry).
 func (s *PendingStore) ExpirePendingOlderThan(ctx context.Context, threshold time.Duration) (int, error) {
 	clsIDs, err := s.resolveClassificationIDs(ctx)
@@ -622,70 +694,67 @@ func (s *PendingStore) ExpirePendingOlderThan(ctx context.Context, threshold tim
 		return 0, fmt.Errorf("pending: expire: %w", err)
 	}
 
-	cutoff := time.Now().UTC().Add(-threshold)
+	// The database's clock, not this process's: journals.created_at is
+	// stamped by the database, and a skewed application clock moved the
+	// boundary by the skew (review-deposit R-6). One value for the whole call.
+	cutoff, err := s.q.PendingExpiryCutoff(ctx, threshold.Microseconds())
+	if err != nil {
+		return 0, fmt.Errorf("pending: expire: read cutoff: %w", err)
+	}
 
 	pendingCls, err := s.ledger.dims.classByUIDOrErr(ctx, s.q, clsIDs.pending)
 	if err != nil {
 		return 0, fmt.Errorf("pending: expire: %w", err)
 	}
-	rows, err := s.q.ListPendingJournalsOlderThan(ctx, sqlcgen.ListPendingJournalsOlderThanParams{
+	jt, err := s.q.GetJournalTypeByCode(ctx, "deposit_release_pending")
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, fmt.Errorf("pending: expire: journal type 'deposit_release_pending' not found: %w", core.ErrNotFound)
+		}
+		return 0, fmt.Errorf("pending: expire: resolve journal type: %w", err)
+	}
+	rows, err := s.q.ListPendingExpiryCandidates(ctx, sqlcgen.ListPendingExpiryCandidatesParams{
 		PendingClassificationID: pendingCls.ID,
 		Cutoff:                  cutoff,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("pending: expire: list stale journals: %w", err)
+		return 0, fmt.Errorf("pending: expire: list stale dimensions: %w", err)
 	}
 
 	var cancelled int
 	var errs []error
 
 	for _, row := range rows {
-		amount := mustNumericToDecimal(row.Amount)
-
-		// Check actual pending balance — skip if already drained (confirmed/cancelled).
-		//
-		// Deliberately still checkpoint + delta, and deliberately not a gate:
-		// this is a lock-free pre-filter and a cap, and the decision that
-		// actually moves money is CancelPending's own entries-only check
-		// under the balance lock (I-64). A tampered checkpoint here can only
-		// make the sweeper skip a row it should have swept, or attempt a
-		// cancel larger than the entries support — which CancelPending then
-		// refuses. Both directions fail closed, so paying for a full-history
-		// recompute per row (up to 1 000 rows a call) buys nothing.
 		rowCur, err := s.ledger.dims.currencyByIDOrErr(ctx, s.q, row.CurrencyID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("holder=%d resolve currency: %w", row.AccountHolder, err))
 			continue
 		}
-		bal, err := s.ledger.GetBalance(ctx, row.AccountHolder, rowCur.UID, clsIDs.pending)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("holder=%d currency=%s get balance: %w", row.AccountHolder, rowCur.UID, err))
-			continue
-		}
-		if !bal.IsPositive() {
-			continue // already settled
-		}
-		// Cap to actual balance (partial confirmations may have happened).
-		if bal.LessThan(amount) {
-			amount = bal
-		}
-
-		_, err = s.CancelPending(ctx, core.CancelPendingInput{
-			AccountHolder:  row.AccountHolder,
-			CurrencyUID:    rowCur.UID,
-			Amount:         amount,
-			Reason:         "expired",
-			IdempotencyKey: fmt.Sprintf(core.IdempotencyPrefixPendingExpire+"journal=%d", row.JournalID),
-			Source:         "pending_timeout_sweeper",
-		})
+		posted, err := s.expireDimension(ctx, row.AccountHolder, rowCur, pendingCls.ID, cutoff, clsIDs, pgToUID(jt.Uid))
 		if err != nil {
 			errs = append(errs, fmt.Errorf(
-				"pending: expire: cancel journal_id=%d holder=%d currency=%s: %w",
-				row.JournalID, row.AccountHolder, rowCur.UID, err,
+				"pending: expire: holder=%d currency=%s: %w",
+				row.AccountHolder, rowCur.UID, err,
 			))
 			continue
 		}
-		cancelled++
+		if posted {
+			cancelled++
+		}
+	}
+
+	// The blind spot, sampled every call (R-2): dimensions holding pending
+	// money older than the cutoff that the sweeper cannot release. A failed
+	// sample is reported like any other partial error -- a gauge that
+	// silently stops updating would read as "nothing blocked".
+	blocked, err := s.q.ListPendingExpiryBlocked(ctx, sqlcgen.ListPendingExpiryBlockedParams{
+		PendingClassificationID: pendingCls.ID,
+		Cutoff:                  cutoff,
+	})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("pending: expire: count blocked dimensions: %w", err))
+	} else {
+		s.metrics.PendingExpiryBlocked(int64(len(blocked)))
 	}
 
 	if len(errs) > 0 {
@@ -698,6 +767,170 @@ func (s *PendingStore) ExpirePendingOlderThan(ctx context.Context, threshold tim
 		return cancelled, fmt.Errorf("pending: expire: %d errors: %w", len(errs), errors.Join(errs...))
 	}
 	return cancelled, nil
+}
+
+// ListPendingExpiryBlocked lists the (holder, currency) pending dimensions
+// the timeout sweeper cannot release although they held pending money older
+// than [threshold] -- the dimensions core.Metrics.PendingExpiryBlocked
+// counts (I-72's liveness limit, review-deposit R-2). At most 1000, ordered
+// by holder then currency. Read-only; summed from journal_entries (I-64).
+//
+// It is a method of the store, not of core.PendingTimeoutSweeper, so adding
+// it breaks no implementer of that interface; ledger-cli's
+// `pending blocked` is its operator surface.
+func (s *PendingStore) ListPendingExpiryBlocked(ctx context.Context, threshold time.Duration) ([]core.PendingExpiryBlocked, error) {
+	clsIDs, err := s.resolveClassificationIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pending: list blocked: %w", err)
+	}
+	pendingCls, err := s.ledger.dims.classByUIDOrErr(ctx, s.q, clsIDs.pending)
+	if err != nil {
+		return nil, fmt.Errorf("pending: list blocked: %w", err)
+	}
+	cutoff, err := s.q.PendingExpiryCutoff(ctx, threshold.Microseconds())
+	if err != nil {
+		return nil, fmt.Errorf("pending: list blocked: read cutoff: %w", err)
+	}
+	rows, err := s.q.ListPendingExpiryBlocked(ctx, sqlcgen.ListPendingExpiryBlockedParams{
+		PendingClassificationID: pendingCls.ID,
+		Cutoff:                  cutoff,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pending: list blocked: %w", err)
+	}
+	out := make([]core.PendingExpiryBlocked, 0, len(rows))
+	for _, row := range rows {
+		cur, err := s.ledger.dims.currencyByIDOrErr(ctx, s.q, row.CurrencyID)
+		if err != nil {
+			return nil, fmt.Errorf("pending: list blocked: holder=%d resolve currency: %w", row.AccountHolder, err)
+		}
+		balance, err := numericToDecimal(row.Balance)
+		if err != nil {
+			return nil, fmt.Errorf("pending: list blocked: balance: %w", err)
+		}
+		held, err := numericToDecimal(row.HeldAtCutoff)
+		if err != nil {
+			return nil, fmt.Errorf("pending: list blocked: held at cutoff: %w", err)
+		}
+		out = append(out, core.PendingExpiryBlocked{
+			AccountHolder: row.AccountHolder,
+			CurrencyUID:   cur.UID,
+			Balance:       balance,
+			HeldAtCutoff:  held,
+		})
+	}
+	return out, nil
+}
+
+// pendingExpiryState is one dimension's GetPendingExpiryState row, decoded.
+type pendingExpiryState struct {
+	stale       decimal.Decimal
+	lastEntryID int64
+}
+
+func readPendingExpiryState(ctx context.Context, q *sqlcgen.Queries, holder, currencyID, pendingClsID int64, cutoff time.Time) (pendingExpiryState, error) {
+	row, err := q.GetPendingExpiryState(ctx, sqlcgen.GetPendingExpiryStateParams{
+		AccountHolder:           holder,
+		CurrencyID:              currencyID,
+		PendingClassificationID: pendingClsID,
+		Cutoff:                  cutoff,
+	})
+	if err != nil {
+		return pendingExpiryState{}, fmt.Errorf("read pending expiry state: %w", err)
+	}
+	balance, err := numericToDecimal(row.Balance)
+	if err != nil {
+		return pendingExpiryState{}, fmt.Errorf("read pending expiry state: balance: %w", err)
+	}
+	fresh, err := numericToDecimal(row.FreshIncrease)
+	if err != nil {
+		return pendingExpiryState{}, fmt.Errorf("read pending expiry state: fresh increase: %w", err)
+	}
+	return pendingExpiryState{stale: balance.Sub(fresh), lastEntryID: row.LastEntryID}, nil
+}
+
+// pendingExpiryAttempts bounds how often expireDimension re-reads a
+// dimension that moved between its unlocked read and the locked re-check
+// (review-deposit R-5). One write in that window used to skip the dimension
+// for the whole call; a few immediate retries absorb ordinary traffic, and
+// the bound keeps a dimension written continuously from holding the sweep.
+const pendingExpiryAttempts = 3
+
+// expireDimension releases one dimension's stale pending amount, or does
+// nothing. posted reports whether a release journal was written by THIS
+// call; a dimension that turned out to have nothing stale, or that kept
+// moving under the lock for pendingExpiryAttempts tries, returns
+// (false, nil).
+func (s *PendingStore) expireDimension(
+	ctx context.Context,
+	holder int64,
+	cur dimCurrency,
+	pendingClsID int64,
+	cutoff time.Time,
+	clsIDs pendingClassIDs,
+	journalTypeUID string,
+) (bool, error) {
+	for range pendingExpiryAttempts {
+		posted, err := s.expireDimensionOnce(ctx, holder, cur, pendingClsID, cutoff, clsIDs, journalTypeUID)
+		if errors.Is(err, errPendingExpiryStateMoved) {
+			continue
+		}
+		return posted, err
+	}
+	return false, nil
+}
+
+// expireDimensionOnce is one read-size-lock-recheck-post attempt.
+// errPendingExpiryStateMoved means the dimension moved under the lock.
+func (s *PendingStore) expireDimensionOnce(
+	ctx context.Context,
+	holder int64,
+	cur dimCurrency,
+	pendingClsID int64,
+	cutoff time.Time,
+	clsIDs pendingClassIDs,
+	journalTypeUID string,
+) (bool, error) {
+	currencyUID := cur.UID
+	seen, err := readPendingExpiryState(ctx, s.q, holder, cur.ID, pendingClsID, cutoff)
+	if err != nil {
+		return false, err
+	}
+	if !seen.stale.IsPositive() {
+		return false, nil
+	}
+
+	input := s.buildCancelPendingJournalInput(core.CancelPendingInput{
+		AccountHolder: holder,
+		CurrencyUID:   currencyUID,
+		Amount:        seen.stale,
+		Reason:        "expired",
+		IdempotencyKey: fmt.Sprintf(core.IdempotencyPrefixPendingExpire+"holder=%d:currency=%s:through_entry=%d",
+			holder, currencyUID, seen.lastEntryID),
+		Source: "pending_timeout_sweeper",
+	}, clsIDs)
+	input.JournalTypeUID = journalTypeUID
+
+	underLock := func(qtx *sqlcgen.Queries, currencyID int64) error {
+		now, err := readPendingExpiryState(ctx, qtx, holder, currencyID, pendingClsID, cutoff)
+		if err != nil {
+			return err
+		}
+		if now.lastEntryID != seen.lastEntryID || !now.stale.Equal(seen.stale) {
+			return errPendingExpiryStateMoved
+		}
+		return nil
+	}
+
+	// No pre-lock idempotency short-circuit, unlike CancelPending: the key
+	// names a state, and a key already posted means that state is gone --
+	// underLock detects it (the posted release moved last_entry_id) and the
+	// call stands down instead of replaying a release it did not make.
+	_, err = s.checkPendingBalanceAndPost(ctx, "pending: expire", holder, currencyUID, clsIDs.pending, seen.stale, input, nil, underLock)
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // pendingClassIDs holds the resolved classification IDs needed for entry construction.

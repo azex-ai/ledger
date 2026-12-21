@@ -66,6 +66,9 @@ var quantityInt64Fields = map[string]string{
 	"TreeSize":           "how many leaves a Merkle tree has",
 	"ActiveReservations": "a count, for health reporting",
 	"RollupQueueDepth":   "a count, for health reporting",
+	"StateVersion": "DepositReorg's compare-and-set token: an opaque version drawn from its own sequence, moved only " +
+		"when the observed conclusion flips. No row is keyed by it and it addresses nothing on its own; the caller " +
+		"only hands it back for an equality check",
 }
 
 // internalIDInt64Fields are the exceptions: fields that really do carry a

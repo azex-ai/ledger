@@ -250,6 +250,22 @@ type Metrics interface {
 	// cannot by themselves show a growing backlog.
 	PendingEvents(count int64)
 
+	// PendingExpiryBlocked reports how many (holder, currency) pending
+	// dimensions held pending money older than the sweep threshold, still
+	// hold pending money, and yet have nothing the timeout sweeper may
+	// release -- sampled on every PendingTimeoutSweeper.ExpirePendingOlderThan
+	// call, capped at 1000. This is the sweeper's known blind spot
+	// (review-deposit R-2, I-72): pending is fungible per dimension, so a
+	// deposit that never confirms, on a dimension that keeps receiving
+	// deposits confirmed within the threshold, is charged with their
+	// confirmations and never becomes releasable. A dimension whose old
+	// deposit merely confirmed after the cutoff also counts until that
+	// confirmation itself ages past the threshold, so alert on the gauge
+	// staying above zero for longer than the threshold, not on one reading.
+	// Which dimensions: `ledger-cli pending blocked`; what to do:
+	// docs/RUNBOOK.md "Pending timeout sweeper".
+	PendingExpiryBlocked(count int64)
+
 	// Tamper-evidence chain (design doc 2026-08-21 §7/§8, P5/P6)
 
 	// AttestationBatchResult is emitted after every RunAttestBatch attempt,
@@ -321,6 +337,7 @@ func (NoopMetrics) JobTickSkippedLocked(string) {}
 func (NoopMetrics) JobPanicked(string)          {}
 func (NoopMetrics) StuckRollups(int64)          {}
 func (NoopMetrics) PendingEvents(int64)         {}
+func (NoopMetrics) PendingExpiryBlocked(int64)  {}
 
 func (NoopMetrics) AttestationBatchResult(bool) {}
 func (NoopMetrics) AnchorPublishResult(bool)    {}
