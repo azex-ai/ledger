@@ -24,10 +24,10 @@ below note which artifact a change affects.
   refused only if the recheck recorded the opposite conclusion (tx on / off
   chain) since it was listed; `service.ReorgRecorder` gains
   `RecordReorgObservation`. A reorg detected after close-out opens a new
-  anomaly row (migration 033, I-63).
+  anomaly row (migration 035, I-63).
   The sweeper's candidate query no longer scans the whole ledger (migration
-  034 adds `idx_entries_classification_account`; pre-build it on a large
-  deployment, RUNBOOK §22), measures its threshold on the database clock,
+  036 adds `idx_entries_classification_account`; pre-build it on a large
+  deployment, RUNBOOK §23), measures its threshold on the database clock,
   retries a dimension that moved under it, and reports what it cannot
   release through the new `core.Metrics.PendingExpiryBlocked` gauge and
   `ledger-cli pending blocked` (I-72's liveness limit).

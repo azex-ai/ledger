@@ -26,12 +26,12 @@ SELECT id FROM journal_types WHERE code = $1 AND is_active = TRUE;
 -- Shape (review-deposit R-4): the first version grouped every pending entry
 -- joined to journals, which no index served -- each call scanned the whole
 -- of journal_entries and the whole of journals. Now: balances from the
--- pending classification's entries alone (migration 034's index), the
+-- pending classification's entries alone (migration 036's index), the
 -- freshness term from recent journals alone, and the deposit scope as a
 -- per-dimension probe. See fix-deposit-2/report.md for the plans.
 WITH bal AS (
     -- Every pending dimension's balance. Read through
-    -- idx_entries_classification_account (migration 034), so this touches the
+    -- idx_entries_classification_account (migration 036), so this touches the
     -- pending classification's entries only -- not the whole of
     -- journal_entries, and not journals at all.
     SELECT je.account_holder, je.currency_id,
@@ -106,7 +106,7 @@ LIMIT 1000;
 -- I-64 sourcing as ListPendingExpiryCandidates; at most 1000 rows.
 WITH bal AS (
     -- Every pending dimension's balance. Read through
-    -- idx_entries_classification_account (migration 034), so this touches the
+    -- idx_entries_classification_account (migration 036), so this touches the
     -- pending classification's entries only -- not the whole of
     -- journal_entries, and not journals at all.
     SELECT je.account_holder, je.currency_id,

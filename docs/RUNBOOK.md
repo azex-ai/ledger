@@ -33,7 +33,7 @@ this runbook corresponds to a violated or at-risk invariant from that document.
 20. [The external anchor was poisoned (verify welded to TAMPERED)](#20-the-external-anchor-was-poisoned-verify-welded-to-tampered)
 21. [A forged attestation row was appended (discard is time-limited)](#21-a-forged-attestation-row-was-appended-discard-is-time-limited)
 22. [Upgrading across migrations 033 / 034 (period-close order, checkpoint version)](#22-upgrading-across-migrations-033--034-period-close-order-checkpoint-version)
-22. [Pending timeout sweeper: pending money it cannot release](#22-pending-timeout-sweeper-pending-money-it-cannot-release)
+23. [Pending timeout sweeper: pending money it cannot release](#23-pending-timeout-sweeper-pending-money-it-cannot-release)
 
 Backup & disaster recovery (PITR, RPO/RTO, restore drill) lives in its own
 document: [`DR.md`](./DR.md).
@@ -2705,7 +2705,7 @@ release only applies when the row still has the version the worker read.
 
 ---
 
-## 22. Pending timeout sweeper: pending money it cannot release
+## 23. Pending timeout sweeper: pending money it cannot release
 
 **Signal**: `ledger_pending_expiry_blocked` (gauge, `core.Metrics.PendingExpiryBlocked`)
 stays above zero for longer than the sweeper's threshold. It is sampled on
@@ -2777,9 +2777,9 @@ instead -- same effect on the gauge, and the holder gets the money.
 The permanent fix (confirms and cancels that name the deposit journal they
 settle) is a planned API change, not available yet.
 
-### Migration 034 on a large deployment
+### Migration 036 on a large deployment
 
-034 adds `idx_entries_classification_account` on `journal_entries`, which the
+036 adds `idx_entries_classification_account` on `journal_entries`, which the
 sweeper's queries need to avoid a full-ledger scan per call. Applied by the
 migration it builds under a SHARE lock per partition, blocking journal
 posting while each builds. To avoid that, pre-build it before the release

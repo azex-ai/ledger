@@ -17,8 +17,8 @@ codebase for the **Pinned by** identifier to find the test that pins it.
   by a unique `idempotency_key`.
 - **Migration numbers**: the schema's 53 original migrations were squashed into
   a single `001_baseline` (commit `4740c74`), and numbering restarted from
-  `002`. `postgres/sql/migrations/` today holds `001_baseline` through `034`.
-  Sections below that cite a number above `034` — or a pre-squash *filename*
+  `002`. `postgres/sql/migrations/` today holds `001_baseline` through `036`.
+  Sections below that cite a number above `036` — or a pre-squash *filename*
   such as `045_mutation_guards` — are recording history that now survives only
   in git and inside `001_baseline`; the mechanism they describe is in the
   baseline. Where a low number is cited with a filename, the filename is what
@@ -7077,7 +7077,7 @@ a chain reader is configured; the recheck path records
 re-examined, never how long the record is kept. The close-out half:
 `postgres.DepositReorgStore.ResolveReorg` (compare-and-set on
 `state_version`) and `postgres.DepositReorgStore.RecordReorgObservation`
-(writes only a flip), migration 033.
+(writes only a flip), migration 035.
 
 **Pinned by**:
 - `service.TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow` -- the
@@ -7089,7 +7089,7 @@ re-examined, never how long the record is kept. The close-out half:
 
 **Closing out does not end visibility of an anomaly that is still
 happening** (F5, 2026-12-21 race audit). A row is one *episode*: at most one
-row per `(booking, kind)` is open (migration 033 narrowed the unique index
+row per `(booking, kind)` is open (migration 035 narrowed the unique index
 to open rows), and a detection that finds no open row opens a new one, also
 after an operator resolved an earlier episode, whose row and note stay
 untouched. The single exception is a deep reorg whose credited journal is
@@ -8375,7 +8375,7 @@ the generated `sqlcgen.Queries.ListPendingExpiryCandidates`,
 `sqlcgen.Queries.PendingExpiryCutoff` (`postgres/sql/queries/pending.sql`);
 the liveness limit is reported through `sqlcgen.Queries.ListPendingExpiryBlocked`
 and `core.Metrics.PendingExpiryBlocked`. The candidate query reads balances
-through migration 034's `idx_entries_classification_account` and the
+through migration 036's `idx_entries_classification_account` and the
 freshness term from recent journals only, so a sweep does not scan the whole
 ledger.
 Its per-dimension step, `expireDimension`, passes the compare-and-set to

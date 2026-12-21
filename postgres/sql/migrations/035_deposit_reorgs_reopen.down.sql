@@ -1,10 +1,10 @@
--- Reverses 033: back to one row per (booking_uid, kind) for its whole life.
+-- Reverses 035: back to one row per (booking_uid, kind) for its whole life.
 --
 -- Fails -- deliberately -- once any (booking, kind) has more than one
 -- episode on record: the old unique index cannot hold them, and deleting
 -- resolved episodes to make it fit would destroy the operators' close-out
 -- notes (product data is never deleted). Merge or archive those rows by hand
--- first if a rollback past 033 is really wanted.
+-- first if a rollback past 035 is really wanted.
 
 ALTER TABLE deposit_reorgs
     DROP COLUMN IF EXISTS state_changed_at,

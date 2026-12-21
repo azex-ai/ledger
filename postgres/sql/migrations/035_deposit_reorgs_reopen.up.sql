@@ -1,4 +1,4 @@
--- 033: a deposit_reorgs row is one EPISODE of an anomaly, not the anomaly's
+-- 035: a deposit_reorgs row is one EPISODE of an anomaly, not the anomaly's
 -- whole life (F5, 2026-12-21 race audit, db-concurrency/report.md).
 --
 -- 017 made (booking_uid, kind) unique across every row, open or resolved, so

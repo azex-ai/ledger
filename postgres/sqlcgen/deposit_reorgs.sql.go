@@ -131,7 +131,7 @@ type RecordDepositReorgParams struct {
 	Handled    bool        `json:"handled"`
 }
 
-// One detection of an anomaly (F5, 2026-12-21 race audit; migration 033).
+// One detection of an anomaly (F5, 2026-12-21 race audit; migration 035).
 //
 //   - An OPEN row for (booking_uid, kind) exists: bump its last_seen_at,
 //     strictly -- never to a value <= the current one, even when two

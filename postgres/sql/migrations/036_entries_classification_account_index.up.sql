@@ -1,4 +1,4 @@
--- 034: index journal_entries by (classification_id, account_holder,
+-- 036: index journal_entries by (classification_id, account_holder,
 -- currency_id) for the pending timeout sweeper (review-deposit R-4,
 -- 2026-12-21 race audit).
 --

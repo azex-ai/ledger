@@ -83,7 +83,7 @@ func (q *Queries) GetPendingExpiryState(ctx context.Context, arg GetPendingExpir
 const listPendingExpiryBlocked = `-- name: ListPendingExpiryBlocked :many
 WITH bal AS (
     -- Every pending dimension's balance. Read through
-    -- idx_entries_classification_account (migration 034), so this touches the
+    -- idx_entries_classification_account (migration 036), so this touches the
     -- pending classification's entries only -- not the whole of
     -- journal_entries, and not journals at all.
     SELECT je.account_holder, je.currency_id,
@@ -199,7 +199,7 @@ func (q *Queries) ListPendingExpiryBlocked(ctx context.Context, arg ListPendingE
 const listPendingExpiryCandidates = `-- name: ListPendingExpiryCandidates :many
 WITH bal AS (
     -- Every pending dimension's balance. Read through
-    -- idx_entries_classification_account (migration 034), so this touches the
+    -- idx_entries_classification_account (migration 036), so this touches the
     -- pending classification's entries only -- not the whole of
     -- journal_entries, and not journals at all.
     SELECT je.account_holder, je.currency_id,
@@ -285,7 +285,7 @@ type ListPendingExpiryCandidatesRow struct {
 // Shape (review-deposit R-4): the first version grouped every pending entry
 // joined to journals, which no index served -- each call scanned the whole
 // of journal_entries and the whole of journals. Now: balances from the
-// pending classification's entries alone (migration 034's index), the
+// pending classification's entries alone (migration 036's index), the
 // freshness term from recent journals alone, and the deposit scope as a
 // per-dimension probe. See fix-deposit-2/report.md for the plans.
 func (q *Queries) ListPendingExpiryCandidates(ctx context.Context, arg ListPendingExpiryCandidatesParams) ([]ListPendingExpiryCandidatesRow, error) {

@@ -251,7 +251,7 @@ the conclusion is written. `postgres.DepositReorgStore` implements it. A
 custom `ReorgRecorder` must add it: without flips recorded, a close-out
 decided on "tx back on chain" cannot be refused when the tx leaves again.
 
-Behaviour, with migration 033 (`033_deposit_reorgs_reopen`, run it with the
+Behaviour, with migration 035 (`035_deposit_reorgs_reopen`, run it with the
 release): a detection after a close-out now opens a **new** `deposit_reorgs`
 row for the same `(booking_uid, kind)` instead of bumping the closed one. The
 only exception is a deep reorg whose journal is fully reversed. One booking
@@ -259,8 +259,8 @@ can therefore have several rows, at most one of them open. Code that read
 `(booking_uid, kind)` as a unique key over all rows must filter on
 `resolved_at <= 'epoch'` or pick the newest row. `RecordReorg` advances
 `last_seen_at` strictly on every detection; that column is no longer what a
-close-out is compared against. Migration 033 also adds `tx_included`,
-`state_version` (own sequence) and `state_changed_at`. Migration 033's down script fails
+close-out is compared against. Migration 035 also adds `tx_included`,
+`state_version` (own sequence) and `state_changed_at`. Migration 035's down script fails
 once any `(booking, kind)` has two rows; it does not delete close-out
 history. See I-63.
 
@@ -276,7 +276,7 @@ call **posted**; replays are no longer counted. Expiry journals are keyed
 `pending:expire:` prefix. Anything that parsed the old key to find "the
 expired deposit" must stop: a release is not tied to one deposit. See I-72.
 
-### `core.Metrics` gains `PendingExpiryBlocked(count int64)`; migration 034
+### `core.Metrics` gains `PendingExpiryBlocked(count int64)`; migration 036
 
 A `core.Metrics` implementation that does not embed `core.NoopMetrics` must
 add `PendingExpiryBlocked(count int64)`. It is a gauge sampled on every
@@ -284,7 +284,7 @@ add `PendingExpiryBlocked(count int64)`. It is a gauge sampled on every
 the threshold that the sweeper cannot release (I-72's liveness limit).
 `observability.PrometheusMetrics` exports it as
 `ledger_pending_expiry_blocked`. Alert on it staying above zero for longer
-than the sweep threshold; RUNBOOK §22 is the procedure.
+than the sweep threshold; RUNBOOK §23 is the procedure.
 
 `postgres.PendingStore` gains `WithMetrics` and `ListPendingExpiryBlocked`
 (also `ledger-cli pending blocked`); `ledger.New` wires the metrics. The
@@ -292,10 +292,10 @@ sweeper now takes its cutoff from the database clock instead of the process
 clock, and retries a dimension that moved under it up to three times in the
 same call.
 
-Migration 034 (`034_entries_classification_account_index`) adds
+Migration 036 (`036_entries_classification_account_index`) adds
 `idx_entries_classification_account` on `journal_entries`. Applied by the
 migration it blocks journal posting while each partition's index builds; on
-a large deployment pre-build it as RUNBOOK §22 shows.
+a large deployment pre-build it as RUNBOOK §23 shows.
 
 ### Generated PostgreSQL queries: pending expiry and deposit reorgs
 
