@@ -52,6 +52,14 @@ func TestPartialGuardTablesAreAudited(t *testing.T) {
 		  AND (t.tgtype & 16) <> 0  -- UPDATE
 		  AND (t.tgtype & 1) <> 0   -- FOR EACH ROW
 		  AND p.proname <> 'ledger_block_mutation'
+		  -- Not a guard: migration 034's trigger refuses nothing, it stamps
+		  -- balance_checkpoints.version with a fresh sequence value on every
+		  -- write. balance_checkpoints is a cache rewritten by every rollup,
+		  -- not configuration, and its trail is checkpoint_rebuilds plus
+		  -- the entries it is recomputable from (I-23). Excluded by
+		  -- function, not by table, so a real whitelist guard added to
+		  -- balance_checkpoints later is still caught here.
+		  AND p.proname <> 'ledger_balance_checkpoint_version'
 		ORDER BY 1
 	`)
 	require.NoError(t, err)

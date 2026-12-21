@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -91,7 +92,9 @@ func NewRollupService(
 }
 
 // ProcessBatch dequeues up to batchSize items and processes each rollup.
-// Returns the number of items processed.
+// Returns the number of items processed. An item whose checkpoint write was
+// refused because the row changed since it was read is not counted (it is
+// reported through core.Metrics.RollupWriteDropped instead).
 func (s *RollupService) ProcessBatch(ctx context.Context, batchSize int) (int, error) {
 	start := time.Now()
 
@@ -149,7 +152,18 @@ func (s *RollupService) ProcessBatch(ctx context.Context, batchSize int) (int, e
 
 	processed := 0
 	for _, item := range items {
-		if err := s.processItem(ctx, item, normalSides, classCodeMap); err != nil {
+		err := s.processItem(ctx, item, normalSides, classCodeMap)
+		if errors.Is(err, errCheckpointWriteDropped) {
+			// Neither processed nor failed (2026-12-21 race audit F3,
+			// review B-2): the item keeps its claim and comes back after
+			// the lease. Counting it as processed overstated throughput and
+			// hid a dimension where rollup and RebuildCheckpoint keep
+			// colliding; counting it as failed would bump failed_attempts
+			// toward "stuck" for a write that was refused on purpose.
+			s.metrics.RollupWriteDropped()
+			continue
+		}
+		if err != nil {
 			cleanupCtx, cancel := cleanupContext(ctx)
 			// I-M10: counted regardless of whether the release itself
 			// succeeded -- a release failing (DB contention) is exactly the
@@ -201,6 +215,12 @@ func (s *RollupService) reportQueueDepth(ctx context.Context) {
 		s.metrics.StuckRollups(stuck)
 	}
 }
+
+// errCheckpointWriteDropped is processItem's signal that the conditional
+// checkpoint write was refused because the row changed since it was read.
+// It is not a failure: ProcessBatch counts it under RollupWriteDropped and
+// neither marks nor releases the item.
+var errCheckpointWriteDropped = errors.New("service: rollup: checkpoint changed since read; result dropped")
 
 func (s *RollupService) processItem(
 	ctx context.Context,
@@ -348,7 +368,7 @@ func (s *RollupService) processItem(
 			"classification_id", item.ClassificationID,
 			"base_version", baseVersion,
 		)
-		return nil
+		return errCheckpointWriteDropped
 	}
 
 	// Mark processed (claim-token scoped). If the claim was lost to a concurrent

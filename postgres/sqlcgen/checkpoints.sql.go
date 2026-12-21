@@ -563,8 +563,7 @@ const rebuildBalanceCheckpoint = `-- name: RebuildBalanceCheckpoint :exec
 INSERT INTO balance_checkpoints (account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (account_holder, currency_id, classification_id)
-DO UPDATE SET balance = $4, last_entry_id = $5, last_entry_at = $6, updated_at = now(),
-              version = balance_checkpoints.version + 1
+DO UPDATE SET balance = $4, last_entry_id = $5, last_entry_at = $6, updated_at = now()
 `
 
 type RebuildBalanceCheckpointParams struct {
@@ -578,7 +577,8 @@ type RebuildBalanceCheckpointParams struct {
 
 // Trusted-operator overwrite: unlike UpdateBalanceCheckpoint's monotonic
 // guard (last_entry_id can only advance), this unconditionally replaces the
-// row. It bumps version like every checkpoint write, which is what makes a
+// row. Like every checkpoint write it gets a new version (trigger
+// balance_checkpoints_version, migration 034), which is what makes a
 // rollup worker that read the pre-rebuild row unable to write over the
 // repair (UpdateBalanceCheckpoint's expected_version, migration 034). A poisoned checkpoint can have an arbitrary last_entry_id — including
 // one higher than the true watermark — so the monotonic guard that protects
@@ -688,8 +688,7 @@ UPDATE balance_checkpoints
 SET balance = $1,
     last_entry_id = $2,
     last_entry_at = $3,
-    updated_at = now(),
-    version = version + 1
+    updated_at = now()
 WHERE account_holder = $4
   AND currency_id = $5
   AND classification_id = $6
@@ -727,8 +726,14 @@ type UpdateBalanceCheckpointParams struct {
 // The monotonic predicate stays as a second, independent guard: with the
 // version matched it always holds (the worker only writes when it found
 // entries past base.last_entry_id), so it costs nothing and keeps a stale
-// snapshot from ever regressing the watermark even if a future writer
-// forgets to bump the version.
+// snapshot from ever regressing the watermark, independent of how the
+// version is assigned.
+//
+// The new version is not set here: trigger balance_checkpoints_version
+// (migration 034) stamps every INSERT and UPDATE on this table with a fresh
+// value from balance_checkpoint_version_seq, so no writer can forget it, the
+// previous release's upsert bumps it during a rolling deploy, and a row that
+// is deleted and recreated never reissues a version someone read before.
 func (q *Queries) UpdateBalanceCheckpoint(ctx context.Context, arg UpdateBalanceCheckpointParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateBalanceCheckpoint,
 		arg.Balance,

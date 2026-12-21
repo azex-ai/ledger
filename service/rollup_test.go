@@ -671,6 +671,7 @@ type recordingMetrics struct {
 	balanceDriftCalls            []decimal.Decimal // every value passed to BalanceDrift, in call order
 	rollupProcessed              int
 	rollupItemFailed             int
+	rollupWriteDropped           int
 	negativeBalanceDetectedCalls int     // count of NegativeBalanceDetected calls
 	stuckRollups                 []int64 // every value passed to StuckRollups, in call order
 	pendingRollups               []int64 // ditto for PendingRollups
@@ -696,6 +697,7 @@ func (m *recordingMetrics) ReconcileGap(string, decimal.Decimal)   {}
 func (m *recordingMetrics) ReservedAmount(string, decimal.Decimal) {}
 func (m *recordingMetrics) RollupProcessed(count int)              { m.rollupProcessed += count }
 func (m *recordingMetrics) RollupItemFailed()                      { m.rollupItemFailed++ }
+func (m *recordingMetrics) RollupWriteDropped()                    { m.rollupWriteDropped++ }
 func (m *recordingMetrics) RollupLatency(time.Duration)            {}
 func (m *recordingMetrics) BalanceDrift(_ string, _ string, delta decimal.Decimal) {
 	m.balanceDriftCalled = true
@@ -828,10 +830,18 @@ func TestRollupService_DropsResultWhenCheckpointChangedSinceRead(t *testing.T) {
 		classifications: []ClassificationDim{{ID: 30, UID: "cls-30", Code: "asset", NormalSide: core.NormalSideDebit}},
 	}
 
-	svc := NewRollupService(queue, cpRW, entries, cls, core.NewEngine())
+	metrics := &recordingMetrics{}
+	svc := NewRollupService(queue, cpRW, entries, cls, core.NewEngine(core.WithMetrics(metrics)))
 	processed, err := svc.ProcessBatch(context.Background(), 10)
 	require.NoError(t, err)
-	assert.Equal(t, 1, processed)
+	// Review B-2: a dropped write is neither processed nor failed. It used to
+	// be returned as nil and counted by RollupProcessed, which overstated
+	// throughput and left a dimension where rollup and RebuildCheckpoint keep
+	// colliding invisible.
+	assert.Equal(t, 0, processed, "a dropped write is not a processed item")
+	assert.Equal(t, 0, metrics.rollupProcessed, "RollupProcessed must not count a dropped write")
+	assert.Equal(t, 1, metrics.rollupWriteDropped, "a dropped write is reported through RollupWriteDropped")
+	assert.Equal(t, 0, metrics.rollupItemFailed, "a dropped write is not a failure")
 
 	got := inner.checkpoints[key]
 	require.NotNil(t, got)

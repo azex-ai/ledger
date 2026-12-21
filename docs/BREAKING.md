@@ -44,8 +44,10 @@ The signature is now `UpsertCheckpoint(ctx, cp, expectedVersion int64)
 (bool, error)`. `expectedVersion` is the `Version` of the checkpoint you read
 before computing `cp`, or 0 if you read none. Return `false, nil` without
 writing when the stored row no longer has that version. Custom
-implementations must bump the version on every write. The postgres adapter
-(`postgres.RollupAdapter.UpsertCheckpoint`) does this. Callers that write
+implementations must give the row a new version on every write, one never
+issued before for that row. The postgres adapter
+(`postgres.RollupAdapter.UpsertCheckpoint`) gets this from migration 034's
+trigger. Callers that write
 checkpoints directly pass the version they read and handle `false`; the
 rollup worker drops its result in that case. `service.BalanceCheckpoint`
 gains a `Version` field.
@@ -64,18 +66,42 @@ has the same new signature.
 ### balance_checkpoints.version (migration 034)
 
 Run migration 034. It adds `balance_checkpoints.version BIGINT NOT NULL
-DEFAULT 1`. Existing rows start at version 1. Anything that writes
-`balance_checkpoints` outside this library must bump `version`. Otherwise a
-rollup worker that read the row earlier can still write over that change.
+DEFAULT 1`, the sequence `balance_checkpoint_version_seq` (starts at 2) and
+the trigger `balance_checkpoints_version`, which stamps every INSERT and
+UPDATE on the table with the next value of that sequence. Existing rows keep
+version 1. Writers do not set `version` themselves; a value a statement sets
+is overwritten. Anything that writes `balance_checkpoints` outside this
+library, and the previous release during a rolling deploy, therefore changes
+the version without knowing about it, and a rollup worker that read the row
+earlier is refused. Do not run `RebuildCheckpoint` until no process of the
+previous release is left: the previous release's rollup write has no version
+check and can still undo a repair (docs/RUNBOOK.md §22).
 
 ### period_closes ordering (migration 033)
 
 The active close line is the period close with the highest `id`, which is
 the one that committed last. `created_at` no longer decides it. Run migration
 033. It changes `period_closes.created_at` to default to `clock_timestamp()`
-and drops `idx_period_closes_created`. Existing rows are not rewritten. A
-history in which a close committed after another one that started later now
-reports the later-committed line as active, as it should have been.
+and drops `idx_period_closes_created`. Existing rows are not rewritten.
+
+Before deploying, run the read-only query in docs/RUNBOOK.md §22. If the
+newest row by `created_at` and the newest row by `id` have different
+`close_before` values, the switch would change the active close line, and
+migration 033 refuses with `would change the active period-close line`
+(nothing applied, version 33 left dirty). Append the line you intend with
+`ClosePeriod` on the current release first; RUNBOOK §22 has the steps.
+
+### core.Metrics.RollupWriteDropped
+
+`core.Metrics` gains `RollupWriteDropped()`. The rollup worker calls it when
+its checkpoint write is refused because the row changed since it was read
+(migration 034's version). Such an item is no longer counted by
+`RollupProcessed`, and `RollupWorker.ProcessBatch` no longer includes it in
+the count it returns; it is not counted by `RollupItemFailed` either.
+Embedding `core.NoopMetrics`: nothing to do. Implementing the interface by
+hand: add the method, or switch to embedding.
+`observability.PrometheusMetrics.RollupWriteDropped` increments
+`ledger_rollup_writes_dropped_total`.
 
 ### Service.RunInTxWithOptions
 

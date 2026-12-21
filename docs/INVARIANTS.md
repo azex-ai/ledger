@@ -895,7 +895,12 @@ writes*, it never rewrites or hides history.
 > `GetActivePeriodClose`, `ListPeriodCloses` and `PeriodCloseViolations` now
 > order by it. Migration 033 makes `created_at` default to
 > `clock_timestamp()` (display only) and drops the index that served the old
-> ordering.
+> ordering. Rows written before the barrier existed can have ids out of
+> commit order, so 033 does not assume the switch is harmless: if the newest
+> row by the old ordering and the newest by `id` carry different
+> `close_before` values, it refuses (nothing applied) rather than move the
+> active line at deploy time; the operator appends the intended line first
+> (docs/RUNBOOK.md §22).
 
 > Wording corrected 2026-09-02. This section previously read "There is no
 > journal whose `effective_at` is earlier than the currently active
@@ -959,6 +964,11 @@ concurrency pins live on I-59):
   close composed into a transaction that started before a concurrent close
   but committed after it is the active line, heads the history, and refuses
   a posting dated between the two lines
+- `postgres.TestMigration033_RefusesWhenActiveCloseLineWouldChange` /
+  `postgres.TestMigration033_AppliesWhenOrderingsAgreeOnTheLine` — the real
+  033 file refuses, with nothing applied, when the switch to id order would
+  move the active line, and applies once the operator's appended line is
+  newest under both orderings
 - `postgres.TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod`
   — correction-via-reversal lands in the open period
 - `postgres.TestPeriodClosesGuard_NoUpdateNoDelete` — the close log itself is
@@ -1806,6 +1816,28 @@ attacker with DB write access can set it to any value. Three things follow:
    `checkpoint_rebuilds` row keep meaning "the checkpoint holds this value
    now" rather than "it held it for a moment".
 
+   The version is assigned by the database, not by the queries: trigger
+   `balance_checkpoints_version` stamps every INSERT and UPDATE with the
+   next value of the table-wide `balance_checkpoint_version_seq`,
+   overriding anything the statement set. Two consequences the guarantee
+   depends on. (a) **No ABA.** A version is never issued twice, so a row
+   that is deleted and recreated cannot carry a version a stale worker read
+   before the delete. Deleting rows is not a runtime path anyway --
+   `ledger_app` holds SELECT, INSERT, UPDATE on this table and no DELETE
+   (001's grant sweep, pinned by
+   `postgres.TestGrantCoverage_EveryTableHasExpectedLedgerAppAndLedgerRoGrants`)
+   -- but the owner can, and migrations 016 and 022 did; with a per-row
+   counter either would have reopened F3 for any worker in flight. The
+   sequence makes "checkpoint rows are never deleted" unnecessary as a
+   premise rather than a rule someone must remember. (b) **Every writer
+   changes it**, including ones that do not know the column exists -- the
+   previous release's upsert during a rolling deploy, or a raw UPDATE -- so
+   a worker on this release that read the row before such a write is
+   refused. What the trigger cannot do is make the previous release's own
+   rollup write conditional: until no process of it is left, a repair can
+   still be undone by one of its workers, which is why RebuildCheckpoint
+   waits for the rollout to finish (docs/RUNBOOK.md §22).
+
    > Gap closed 2026-12-21 (race audit F3). The rollup write was guarded
    > only by `last_entry_id <`. `RebuildCheckpoint` stores the
    > classification's own max entry id; the worker's watermark is the max
@@ -1853,7 +1885,10 @@ effect of running reconcile.
   write: `postgres.RollupAdapter.UpsertCheckpoint` (`InsertBalanceCheckpoint`
   / `UpdateBalanceCheckpoint` in `postgres/sql/queries/checkpoints.sql`),
   called by `service.RollupService.ProcessBatch` with the version of the
-  base it read; `RebuildBalanceCheckpoint` bumps the version too.
+  base it read. The version itself comes from trigger
+  `balance_checkpoints_version` and `balance_checkpoint_version_seq`
+  (migration `034`) on every INSERT and UPDATE, `RebuildBalanceCheckpoint`
+  included.
 - `checkpoint_rebuilds` table (migration `050`) + `InsertCheckpointRebuildAudit`
   (`postgres/sql/queries/integrity_checkpoint.sql`), written atomically with
   `RebuildBalanceCheckpoint` inside the same transaction;
@@ -1905,7 +1940,13 @@ effect of running reconcile.
 - `postgres.TestRollupQueue_CheckpointUpsertIsMonotonic` (both guards on the
   rollup write: a lower watermark and a superseded version are each refused)
 - `service.TestRollupService_DropsResultWhenCheckpointChangedSinceRead` (a
-  refused write leaves the item unmarked and is not counted as a failure)
+  refused write leaves the item unmarked, is not counted as processed or as
+  a failure, and is reported through `core.Metrics.RollupWriteDropped`)
+- `postgres.TestBalanceCheckpointVersion_AssignedByTriggerForEveryWriter`
+  (the previous release's upsert, verbatim, changes the version and a new
+  worker holding the old one is refused; an explicit `SET version` is
+  overridden; a deleted-and-recreated row reissues none of the earlier
+  versions and every stale one is refused)
 - `postgres.TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly` (`UPDATE`
   and `DELETE` against `checkpoint_rebuilds` are both rejected)
 - `postgres.TestReconcileAccount_ConcurrentRollupIsNotDrift` (a rollup

@@ -191,7 +191,9 @@ func TestRollupQueue_CheckpointUpsertIsMonotonic(t *testing.T) {
 	// Fresh checkpoint at last_entry_id = 100.
 	require.True(t, write(500, 100, 0))
 	v1 := read().Version
-	require.Equal(t, int64(1), v1)
+	// Drawn from balance_checkpoint_version_seq (migration 034), which starts
+	// at 2 so no post-034 write can collide with a pre-034 row's version 1.
+	require.GreaterOrEqual(t, v1, int64(2))
 
 	// A second "first write" (a writer that also read no row) is refused.
 	assert.False(t, write(999, 120, 0), "a writer that read no row must not overwrite one that appeared since")
@@ -207,11 +209,92 @@ func TestRollupQueue_CheckpointUpsertIsMonotonic(t *testing.T) {
 	cp = read()
 	assert.Equal(t, int64(150), cp.LastEntryID, "fresher upsert must advance the checkpoint")
 	assert.True(t, cp.Balance.Equal(decimal.NewFromInt(750)), "fresher upsert must update balance")
-	assert.Equal(t, v1+1, cp.Version, "every write bumps the version")
+	assert.Greater(t, cp.Version, v1, "every write takes a new version")
 
 	// A writer still holding the old version is refused even with a higher
 	// watermark: its balance was computed on a base that is gone.
 	assert.False(t, write(1_000_000, 10_000, v1), "a write based on a superseded version must be refused")
 	cp = read()
 	assert.True(t, cp.Balance.Equal(decimal.NewFromInt(750)))
+}
+
+// Review of the F3 fix (2026-12-21, review-money-path B-4 / B-5): the version
+// is assigned by trigger balance_checkpoints_version from one table-wide
+// sequence, not by the queries. Two properties follow, and both are pinned
+// here because the first cut (`version = version + 1` in the two queries)
+// had neither:
+//
+//   - A writer that does not know the column exists still changes it. The
+//     statement below is the previous release's UpsertBalanceCheckpoint,
+//     verbatim, i.e. what an old-binary rollup worker runs during a rolling
+//     deploy. A new worker that read the row before it must be refused.
+//   - No ABA. A row that is deleted and recreated never carries a version
+//     someone read before the delete, so a stale worker cannot match it.
+//     (ledger_app has no DELETE here; the owner does, and migrations 016 and
+//     022 used it. The test pool is the owner-equivalent superuser.)
+func TestBalanceCheckpointVersion_AssignedByTriggerForEveryWriter(t *testing.T) {
+	pool := postgrestest.SetupDB(t)
+	ctx := context.Background()
+	adapter := postgres.NewRollupAdapter(pool)
+
+	const holder = int64(301)
+	currency, class := seedRollupDimension(t, pool, "v")
+
+	read := func() *service.BalanceCheckpoint {
+		cp, err := adapter.GetCheckpoint(ctx, holder, currency, class)
+		require.NoError(t, err)
+		require.NotNil(t, cp)
+		return cp
+	}
+	write := func(balance, lastEntryID, expectedVersion int64) bool {
+		applied, err := adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+			AccountHolder: holder, CurrencyID: currency, ClassificationID: class,
+			Balance: decimal.NewFromInt(balance), LastEntryID: lastEntryID,
+		}, expectedVersion)
+		require.NoError(t, err)
+		return applied
+	}
+
+	require.True(t, write(500, 100, 0))
+	v1 := read().Version
+
+	// The previous release's rollup upsert (pre-034 UpsertBalanceCheckpoint):
+	// it never mentions version.
+	_, err := pool.Exec(ctx, `
+		INSERT INTO balance_checkpoints (account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at)
+		VALUES ($1, $2, $3, $4, $5, now())
+		ON CONFLICT (account_holder, currency_id, classification_id)
+		DO UPDATE SET balance = EXCLUDED.balance,
+		              last_entry_id = EXCLUDED.last_entry_id,
+		              last_entry_at = EXCLUDED.last_entry_at,
+		              updated_at = now()
+		WHERE balance_checkpoints.last_entry_id < EXCLUDED.last_entry_id`,
+		holder, currency, class, decimal.NewFromInt(600), int64(120))
+	require.NoError(t, err)
+	v2 := read().Version
+	require.NotEqual(t, v1, v2, "an old-binary write must change the version too")
+	assert.False(t, write(9_999, 200, v1),
+		"a new worker that read the row before an old-binary write must be refused")
+
+	// A raw UPDATE that sets version explicitly cannot pin it either.
+	_, err = pool.Exec(ctx, `UPDATE balance_checkpoints SET version = $4
+		WHERE account_holder = $1 AND currency_id = $2 AND classification_id = $3`,
+		holder, currency, class, v1)
+	require.NoError(t, err)
+	v3 := read().Version
+	require.NotEqual(t, v1, v3, "an explicit version in the statement must be overridden by the trigger")
+
+	// Delete and recreate: the new row must not reissue any earlier version.
+	_, err = pool.Exec(ctx, `DELETE FROM balance_checkpoints
+		WHERE account_holder = $1 AND currency_id = $2 AND classification_id = $3`,
+		holder, currency, class)
+	require.NoError(t, err)
+	require.True(t, write(500, 100, 0))
+	v4 := read().Version
+	for _, stale := range []int64{v1, v2, v3} {
+		assert.NotEqual(t, stale, v4, "a recreated row must not carry a version read before the delete")
+		assert.False(t, write(9_999, 300, stale),
+			"a worker holding version %d from before the delete must be refused", stale)
+	}
+	assert.True(t, write(700, 300, v4), "the current version still writes")
 }
