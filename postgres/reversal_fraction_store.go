@@ -132,7 +132,7 @@ func (s *LedgerStore) reverseJournalFractionWithQueries(ctx context.Context, q *
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("postgres: reverse journal fraction: journal %q: %w", journalUID, core.ErrNotFound)
 		}
-		return nil, fmt.Errorf("postgres: reverse journal fraction: get journal: %w", err)
+		return nil, fmt.Errorf("postgres: reverse journal fraction: get journal: %w", normalizeStoreError(err))
 	}
 	journalID := original.ID
 

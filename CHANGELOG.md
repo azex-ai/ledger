@@ -57,6 +57,9 @@ below note which artifact a change affects.
 
 ### Fixed
 
+- A deadlock or serialization failure while locking the original journal row
+  (`ReverseJournal`, `ReverseJournalFraction`, `PostJournal` with
+  `ReversalOfUID`) now wraps `core.ErrTransient`, like the other lock steps.
 - Preserve bookings without deadlines and replay concurrent creates, repeated
   callbacks and signed full or partial refunds.
 - Keep duplicate batch lookup keys from multiplying balances. Correct daily

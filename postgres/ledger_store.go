@@ -889,7 +889,7 @@ func (s *LedgerStore) reverseJournalWithQueries(ctx context.Context, q *sqlcgen.
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("postgres: reverse journal: journal %q: %w", journalUID, core.ErrNotFound)
 		}
-		return nil, fmt.Errorf("postgres: reverse journal: get journal: %w", err)
+		return nil, fmt.Errorf("postgres: reverse journal: get journal: %w", normalizeStoreError(err))
 	}
 	journalID := original.ID
 	if original.ReversalOf.Valid {
@@ -1195,7 +1195,7 @@ func (s *LedgerStore) postJournalWithQueries(ctx context.Context, q *sqlcgen.Que
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, fmt.Errorf("postgres: post journal: reversal_of %q: %w", input.ReversalOfUID, core.ErrNotFound)
 			}
-			return nil, fmt.Errorf("postgres: post journal: resolve reversal_of: %w", err)
+			return nil, fmt.Errorf("postgres: post journal: resolve reversal_of: %w", normalizeStoreError(err))
 		}
 		if err := validateReversalOfInput(ctx, q, orig, resolved); err != nil {
 			return nil, err
