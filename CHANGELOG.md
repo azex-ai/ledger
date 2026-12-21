@@ -20,8 +20,17 @@ below note which artifact a change affects.
 
 - The pending timeout sweeper no longer releases a deposit still inside its
   window, and it sweeps a `(holder, currency)` again after its first expiry
-  (I-72). `ledger-cli reorgs resolve` requires `--state-version`, and is refused only if the recheck recorded the opposite conclusion (tx on/off chain) since it was listed; `service.ReorgRecorder` gains `RecordReorgObservation`. A reorg
-  detected after close-out opens a new anomaly row (migration 033, I-63).
+  (I-72). `ledger-cli reorgs resolve` requires `--state-version`, and is
+  refused only if the recheck recorded the opposite conclusion (tx on / off
+  chain) since it was listed; `service.ReorgRecorder` gains
+  `RecordReorgObservation`. A reorg detected after close-out opens a new
+  anomaly row (migration 033, I-63).
+  The sweeper's candidate query no longer scans the whole ledger (migration
+  034 adds `idx_entries_classification_account`; pre-build it on a large
+  deployment, RUNBOOK §22), measures its threshold on the database clock,
+  retries a dimension that moved under it, and reports what it cannot
+  release through the new `core.Metrics.PendingExpiryBlocked` gauge and
+  `ledger-cli pending blocked` (I-72's liveness limit).
   See [upgrade notes](docs/BREAKING.md).
 
 - Go modules require 1.26.12. The workspace prefers 1.27.5. Rebuild host

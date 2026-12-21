@@ -80,22 +80,176 @@ func (q *Queries) GetPendingExpiryState(ctx context.Context, arg GetPendingExpir
 	return i, err
 }
 
+const listPendingExpiryBlocked = `-- name: ListPendingExpiryBlocked :many
+WITH bal AS (
+    -- Every pending dimension's balance. Read through
+    -- idx_entries_classification_account (migration 034), so this touches the
+    -- pending classification's entries only -- not the whole of
+    -- journal_entries, and not journals at all.
+    SELECT je.account_holder, je.currency_id,
+           SUM(ledger_signed_amount(c.normal_side, je.entry_type, je.amount)) AS balance
+    FROM journal_entries je
+    JOIN classifications c ON c.id = je.classification_id
+    WHERE je.classification_id = $1::bigint
+    GROUP BY je.account_holder, je.currency_id
+), fresh AS (
+    -- What journals created at/after :cutoff did to each dimension. Driven
+    -- from idx_journals_created, so it reads the recent journals only.
+    -- journals.created_at, not journal_entries.created_at: the entry column
+    -- is caller-writable (029's note), the journal column is not.
+    SELECT je.account_holder, je.currency_id,
+           SUM(GREATEST(ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0)) AS fresh_increase,
+           SUM(ledger_signed_amount(c.normal_side, je.entry_type, je.amount))              AS fresh_net
+    FROM journals j
+    JOIN journal_entries je ON je.journal_id = j.id
+    JOIN classifications c  ON c.id = je.classification_id
+    WHERE j.created_at >= $2::timestamptz
+      AND je.classification_id = $1::bigint
+    GROUP BY je.account_holder, je.currency_id
+), dims AS (
+    SELECT b.account_holder, b.currency_id, b.balance,
+           COALESCE(f.fresh_increase, 0) AS fresh_increase,
+           COALESCE(f.fresh_net, 0)      AS fresh_net
+    FROM bal b
+    LEFT JOIN fresh f ON f.account_holder = b.account_holder AND f.currency_id = b.currency_id
+)
+SELECT d.account_holder, d.currency_id, d.balance::numeric AS balance,
+       (d.balance - d.fresh_net)::numeric AS held_at_cutoff
+FROM dims d
+CROSS JOIN LATERAL (
+    -- Scope: the sweeper owns pending DEPOSITS. One deposit_pending journal
+    -- older than :cutoff on the dimension is enough; LIMIT 1 keeps this a
+    -- per-dimension probe (idx_entries_account_id + journals_pkey) over the
+    -- few dimensions that passed the filter, instead of a semi-join over
+    -- every journal.
+    SELECT 1
+    FROM journal_entries e2
+    JOIN journals j2      ON j2.id = e2.journal_id
+    JOIN journal_types jt ON jt.id = j2.journal_type_id
+    WHERE e2.account_holder    = d.account_holder
+      AND e2.currency_id       = d.currency_id
+      AND e2.classification_id = $1::bigint
+      AND jt.code = 'deposit_pending'
+      AND j2.created_at < $2::timestamptz
+    LIMIT 1
+) old_deposit
+WHERE d.balance > 0
+  AND d.balance - d.fresh_net > 0
+  AND d.balance - d.fresh_increase <= 0
+ORDER BY d.account_holder, d.currency_id
+LIMIT 1000
+`
+
+type ListPendingExpiryBlockedParams struct {
+	PendingClassificationID int64     `json:"pending_classification_id"`
+	Cutoff                  time.Time `json:"cutoff"`
+}
+
+type ListPendingExpiryBlockedRow struct {
+	AccountHolder int64          `json:"account_holder"`
+	CurrencyID    int64          `json:"currency_id"`
+	Balance       pgtype.Numeric `json:"balance"`
+	HeldAtCutoff  pgtype.Numeric `json:"held_at_cutoff"`
+}
+
+// The timeout sweeper's blind spot, made visible (review-deposit R-2).
+// Dimensions that held pending money at :cutoff, still hold pending money,
+// and yet have nothing the sweeper may release:
+//
+//	held_at_cutoff = balance - net change by journals created at/after :cutoff  > 0
+//	balance > 0
+//	stale = balance - fresh_increase <= 0
+//
+// Pending is fungible per dimension (ConfirmPending / CancelPending name an
+// amount, not a deposit), so the sweeper charges every drain to the oldest
+// credit first. A deposit that never confirms, on a dimension that keeps
+// receiving deposits confirmed within :threshold, is then never stale: the
+// fresh deposits' confirmations are charged to it, while the fresh deposits
+// themselves stay protected. This lists those dimensions;
+// LEAST(balance, held_at_cutoff) is the most that can be stuck. A dimension
+// whose old deposit confirmed only after :cutoff also matches until that
+// confirmation is older than :threshold -- so alert on a dimension that stays
+// listed for longer than :threshold, not on one sighting. Same scope and
+// I-64 sourcing as ListPendingExpiryCandidates; at most 1000 rows.
+func (q *Queries) ListPendingExpiryBlocked(ctx context.Context, arg ListPendingExpiryBlockedParams) ([]ListPendingExpiryBlockedRow, error) {
+	rows, err := q.db.Query(ctx, listPendingExpiryBlocked, arg.PendingClassificationID, arg.Cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingExpiryBlockedRow{}
+	for rows.Next() {
+		var i ListPendingExpiryBlockedRow
+		if err := rows.Scan(
+			&i.AccountHolder,
+			&i.CurrencyID,
+			&i.Balance,
+			&i.HeldAtCutoff,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingExpiryCandidates = `-- name: ListPendingExpiryCandidates :many
-SELECT
-    je.account_holder,
-    je.currency_id
-FROM journal_entries je
-JOIN journals j        ON j.id = je.journal_id
-JOIN journal_types jt  ON jt.id = j.journal_type_id
-JOIN classifications c ON c.id = je.classification_id
-WHERE je.classification_id = $1::bigint
-GROUP BY je.account_holder, je.currency_id
-HAVING bool_or(jt.code = 'deposit_pending' AND j.created_at < $2::timestamptz)
-   AND SUM(ledger_signed_amount(c.normal_side, je.entry_type, je.amount))
-     - SUM(CASE WHEN j.created_at >= $2::timestamptz
-                THEN GREATEST(ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0)
-                ELSE 0 END) > 0
-ORDER BY je.account_holder, je.currency_id
+WITH bal AS (
+    -- Every pending dimension's balance. Read through
+    -- idx_entries_classification_account (migration 034), so this touches the
+    -- pending classification's entries only -- not the whole of
+    -- journal_entries, and not journals at all.
+    SELECT je.account_holder, je.currency_id,
+           SUM(ledger_signed_amount(c.normal_side, je.entry_type, je.amount)) AS balance
+    FROM journal_entries je
+    JOIN classifications c ON c.id = je.classification_id
+    WHERE je.classification_id = $1::bigint
+    GROUP BY je.account_holder, je.currency_id
+), fresh AS (
+    -- What journals created at/after :cutoff did to each dimension. Driven
+    -- from idx_journals_created, so it reads the recent journals only.
+    -- journals.created_at, not journal_entries.created_at: the entry column
+    -- is caller-writable (029's note), the journal column is not.
+    SELECT je.account_holder, je.currency_id,
+           SUM(GREATEST(ledger_signed_amount(c.normal_side, je.entry_type, je.amount), 0)) AS fresh_increase,
+           SUM(ledger_signed_amount(c.normal_side, je.entry_type, je.amount))              AS fresh_net
+    FROM journals j
+    JOIN journal_entries je ON je.journal_id = j.id
+    JOIN classifications c  ON c.id = je.classification_id
+    WHERE j.created_at >= $2::timestamptz
+      AND je.classification_id = $1::bigint
+    GROUP BY je.account_holder, je.currency_id
+), dims AS (
+    SELECT b.account_holder, b.currency_id, b.balance,
+           COALESCE(f.fresh_increase, 0) AS fresh_increase,
+           COALESCE(f.fresh_net, 0)      AS fresh_net
+    FROM bal b
+    LEFT JOIN fresh f ON f.account_holder = b.account_holder AND f.currency_id = b.currency_id
+)
+SELECT d.account_holder, d.currency_id
+FROM dims d
+CROSS JOIN LATERAL (
+    -- Scope: the sweeper owns pending DEPOSITS. One deposit_pending journal
+    -- older than :cutoff on the dimension is enough; LIMIT 1 keeps this a
+    -- per-dimension probe (idx_entries_account_id + journals_pkey) over the
+    -- few dimensions that passed the filter, instead of a semi-join over
+    -- every journal.
+    SELECT 1
+    FROM journal_entries e2
+    JOIN journals j2      ON j2.id = e2.journal_id
+    JOIN journal_types jt ON jt.id = j2.journal_type_id
+    WHERE e2.account_holder    = d.account_holder
+      AND e2.currency_id       = d.currency_id
+      AND e2.classification_id = $1::bigint
+      AND jt.code = 'deposit_pending'
+      AND j2.created_at < $2::timestamptz
+    LIMIT 1
+) old_deposit
+WHERE d.balance - d.fresh_increase > 0
+ORDER BY d.account_holder, d.currency_id
 LIMIT 1000
 `
 
@@ -127,6 +281,13 @@ type ListPendingExpiryCandidatesRow struct {
 // dimension that still needs sweeping cannot be starved behind ones that do
 // not. Every figure is summed from journal_entries (I-64); balance_checkpoints
 // is not read.
+//
+// Shape (review-deposit R-4): the first version grouped every pending entry
+// joined to journals, which no index served -- each call scanned the whole
+// of journal_entries and the whole of journals. Now: balances from the
+// pending classification's entries alone (migration 034's index), the
+// freshness term from recent journals alone, and the deposit scope as a
+// per-dimension probe. See fix-deposit-2/report.md for the plans.
 func (q *Queries) ListPendingExpiryCandidates(ctx context.Context, arg ListPendingExpiryCandidatesParams) ([]ListPendingExpiryCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listPendingExpiryCandidates, arg.PendingClassificationID, arg.Cutoff)
 	if err != nil {
@@ -145,4 +306,19 @@ func (q *Queries) ListPendingExpiryCandidates(ctx context.Context, arg ListPendi
 		return nil, err
 	}
 	return items, nil
+}
+
+const pendingExpiryCutoff = `-- name: PendingExpiryCutoff :one
+SELECT (now() - $1::bigint * interval '1 microsecond')::timestamptz AS cutoff
+`
+
+// now() - :threshold on the DATABASE clock, the clock journals.created_at is
+// stamped with (review-deposit R-6): an application clock skewed against the
+// database used to shift the expiry boundary by the skew. Read once per
+// sweep; every query of that sweep uses the same value.
+func (q *Queries) PendingExpiryCutoff(ctx context.Context, thresholdMicros int64) (time.Time, error) {
+	row := q.db.QueryRow(ctx, pendingExpiryCutoff, thresholdMicros)
+	var cutoff time.Time
+	err := row.Scan(&cutoff)
+	return cutoff, err
 }

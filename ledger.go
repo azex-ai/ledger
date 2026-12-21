@@ -278,7 +278,7 @@ func New(pool *pgxpool.Pool, opts ...Option) (*Service, error) {
 	if s.attestor != nil {
 		pendingVerifiedBalance = s.verifiedBalanceStore
 	}
-	s.pendingStore = postgres.NewPendingStore(pool, s.ledgerStore, s.classStore, pendingVerifiedBalance)
+	s.pendingStore = postgres.NewPendingStore(pool, s.ledgerStore, s.classStore, pendingVerifiedBalance).WithMetrics(s.metrics)
 	s.platformBalanceStore = postgres.NewPlatformBalanceStore(pool)
 	if len(s.custodialClassCodes) > 0 {
 		s.platformBalanceStore = s.platformBalanceStore.WithCustodialClassCodes(s.custodialClassCodes...)

@@ -32,6 +32,7 @@ this runbook corresponds to a violated or at-risk invariant from that document.
 19. [Corrupt reversal chain](#19-corrupt-reversal-chain)
 20. [The external anchor was poisoned (verify welded to TAMPERED)](#20-the-external-anchor-was-poisoned-verify-welded-to-tampered)
 21. [A forged attestation row was appended (discard is time-limited)](#21-a-forged-attestation-row-was-appended-discard-is-time-limited)
+22. [Pending timeout sweeper: pending money it cannot release](#22-pending-timeout-sweeper-pending-money-it-cannot-release)
 
 Backup & disaster recovery (PITR, RPO/RTO, restore drill) lives in its own
 document: [`DR.md`](./DR.md).
@@ -2631,6 +2632,98 @@ suffix so the honest attestation job can extend the chain again.
 > tracked as follow-up, not done. Until then this is an operational
 > discipline with a clock on it, which is exactly why it is written down
 > here rather than left implied by the door's existence.
+
+---
+
+## 22. Pending timeout sweeper: pending money it cannot release
+
+**Signal**: `ledger_pending_expiry_blocked` (gauge, `core.Metrics.PendingExpiryBlocked`)
+stays above zero for longer than the sweeper's threshold. It is sampled on
+every `ExpirePendingOlderThan` call and capped at 1000.
+
+**What it means** (I-72): the sweeper releases only pending money it can
+prove is older than the threshold. `ConfirmPending` / `CancelPending` name
+an amount, not a deposit, so it charges every confirm and cancel to the
+oldest pending credit. A deposit that never confirms, on a dimension whose
+holder keeps depositing at least as much within every threshold-long window
+and has those confirmed, is therefore never released: the new deposits'
+confirmations are charged to the old one, and the new deposits are
+protected. The money sits in `pending`, overstating the pending liability,
+and the user sees it as an in-flight deposit forever. Nothing is released in
+error; this is the side the sweeper reports instead of guarantees.
+
+A single reading is not an incident: a dimension whose old deposit merely
+confirmed **after** the cutoff also matches until that confirmation is older
+than the threshold. Act on dimensions that stay listed across sweeps.
+
+### Confirm
+
+```bash
+# Same threshold the deployment passes to ExpirePendingOlderThan.
+ledger-cli pending blocked --older-than 24h
+# -> account_holder, currency_uid, balance, held_at_cutoff.
+#    LEAST(balance, held_at_cutoff) is the most that can be stuck.
+```
+
+Then find **which** deposit it is -- the ledger cannot tell, pending is
+fungible. List the dimension's pending journals and match them against the
+deposits your system (the one calling `AddPending`) knows to have settled:
+
+```sql
+SELECT j.uid, jt.code, j.created_at, je.entry_type, je.amount, j.idempotency_key
+FROM journal_entries je
+JOIN journals j       ON j.id = je.journal_id
+JOIN journal_types jt ON jt.id = j.journal_type_id
+JOIN classifications c ON c.id = je.classification_id AND c.code = 'pending'
+JOIN currencies cur   ON cur.id = je.currency_id
+WHERE je.account_holder = <holder> AND cur.uid = '<currency_uid>'
+ORDER BY j.id;
+```
+
+A `deposit_pending` whose idempotency key / metadata names a deposit your
+upstream reports as failed, dropped or never arrived is the stuck one.
+
+### Resolution
+
+Release it by hand with `CancelPending` for that deposit's amount, with a
+reason that names it (the sweeper's own releases use the
+`pending:expire:` prefix, which is reserved -- use your own key):
+
+```go
+_, err := svc.PendingBalanceWriter().CancelPending(ctx, core.CancelPendingInput{
+    AccountHolder:  <holder>,
+    CurrencyUID:    "<currency_uid>",
+    Amount:         decimal.RequireFromString("<amount>"),
+    Reason:         "stuck pending: deposit <ref> never arrived (verified <source>)",
+    IdempotencyKey: "ops:pending-cancel:<deposit ref>",
+    Source:         "operator",
+})
+```
+
+The next sweep drops the dimension from the gauge. If the deposit actually
+settled and only the confirm was never sent, send the `ConfirmPending`
+instead -- same effect on the gauge, and the holder gets the money.
+
+The permanent fix (confirms and cancels that name the deposit journal they
+settle) is a planned API change, not available yet.
+
+### Migration 034 on a large deployment
+
+034 adds `idx_entries_classification_account` on `journal_entries`, which the
+sweeper's queries need to avoid a full-ledger scan per call. Applied by the
+migration it builds under a SHARE lock per partition, blocking journal
+posting while each builds. To avoid that, pre-build it before the release
+(the migration's `IF NOT EXISTS` then does nothing):
+
+```sql
+CREATE INDEX idx_entries_classification_account
+    ON ONLY journal_entries (classification_id, account_holder, currency_id);
+-- for each partition <p> of journal_entries (\d+ journal_entries lists them):
+CREATE INDEX CONCURRENTLY <p>_classification_account
+    ON <p> (classification_id, account_holder, currency_id);
+ALTER INDEX idx_entries_classification_account
+    ATTACH PARTITION <p>_classification_account;
+```
 
 ---
 

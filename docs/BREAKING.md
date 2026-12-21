@@ -122,6 +122,27 @@ call **posted**; replays are no longer counted. Expiry journals are keyed
 `pending:expire:` prefix. Anything that parsed the old key to find "the
 expired deposit" must stop: a release is not tied to one deposit. See I-72.
 
+### `core.Metrics` gains `PendingExpiryBlocked(count int64)`; migration 034
+
+A `core.Metrics` implementation that does not embed `core.NoopMetrics` must
+add `PendingExpiryBlocked(count int64)`. It is a gauge sampled on every
+`ExpirePendingOlderThan` call: pending dimensions holding money older than
+the threshold that the sweeper cannot release (I-72's liveness limit).
+`observability.PrometheusMetrics` exports it as
+`ledger_pending_expiry_blocked`. Alert on it staying above zero for longer
+than the sweep threshold; RUNBOOK §22 is the procedure.
+
+`postgres.PendingStore` gains `WithMetrics` and `ListPendingExpiryBlocked`
+(also `ledger-cli pending blocked`); `ledger.New` wires the metrics. The
+sweeper now takes its cutoff from the database clock instead of the process
+clock, and retries a dimension that moved under it up to three times in the
+same call.
+
+Migration 034 (`034_entries_classification_account_index`) adds
+`idx_entries_classification_account` on `journal_entries`. Applied by the
+migration it blocks journal posting while each partition's index builds; on
+a large deployment pre-build it as RUNBOOK §22 shows.
+
 ### Generated PostgreSQL queries: pending expiry and deposit reorgs
 
 `sqlcgen.Queries.ListPendingJournalsOlderThan` (with
@@ -130,7 +151,9 @@ replaced by `ListPendingExpiryCandidates` and `GetPendingExpiryState`.
 `sqlcgen.Queries.RecordDepositReorg` returns `(int64, error)`; its params gain
 `Handled`. `sqlcgen.ResolveDepositReorgParams` gains `SeenStateVersion`.
 `sqlcgen.DepositReorg` gains `TxIncluded`, `StateVersion`, `StateChangedAt`.
-New: `JournalFullyReversed`, `RecordDepositReorgObservation`. Use the `postgres` store methods instead.
+New: `JournalFullyReversed`, `RecordDepositReorgObservation`,
+`ListPendingExpiryBlocked`, `PendingExpiryCutoff`.
+`ListPendingExpiryCandidates` was rewritten (same parameters and row). Use the `postgres` store methods instead.
 
 ### Generated PostgreSQL queries
 

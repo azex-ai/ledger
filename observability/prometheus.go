@@ -117,6 +117,7 @@ type PrometheusMetrics struct {
 	jobPanicked          *prometheus.CounterVec
 	stuckRollups         prometheus.Gauge
 	pendingEvents        prometheus.Gauge
+	pendingExpiryBlocked prometheus.Gauge
 
 	// Tamper-evidence chain (C-M9 / I-M8)
 	attestationBatchResult *prometheus.CounterVec
@@ -357,6 +358,11 @@ func NewPrometheusMetrics() *PrometheusMetrics {
 			Name:      "events_pending",
 			Help:      "Current size of the outbound-event delivery queue.",
 		}),
+		pendingExpiryBlocked: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: ns,
+			Name:      "pending_expiry_blocked",
+			Help:      "Pending dimensions holding money older than the sweep threshold that the timeout sweeper cannot release (capped at 1000; see docs/RUNBOOK.md \"Pending timeout sweeper\").",
+		}),
 
 		attestationBatchResult: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns,
@@ -392,7 +398,7 @@ func NewPrometheusMetrics() *PrometheusMetrics {
 		m.depositIngestDeadLettered, m.sweepOrphanedBroadcast,
 		m.deadLettersUnbooked, m.deadLetterOldestAgeSecs,
 		m.jobTickCompleted, m.jobTickFailed, m.jobTickSkippedLocked, m.jobPanicked,
-		m.stuckRollups, m.pendingEvents,
+		m.stuckRollups, m.pendingEvents, m.pendingExpiryBlocked,
 		m.attestationBatchResult, m.anchorPublishResult, m.anchorLagSeqs,
 	)
 
@@ -605,6 +611,10 @@ func (m *PrometheusMetrics) JobPanicked(job string) {
 func (m *PrometheusMetrics) StuckRollups(count int64) { m.stuckRollups.Set(float64(count)) }
 
 func (m *PrometheusMetrics) PendingEvents(count int64) { m.pendingEvents.Set(float64(count)) }
+
+func (m *PrometheusMetrics) PendingExpiryBlocked(count int64) {
+	m.pendingExpiryBlocked.Set(float64(count))
+}
 
 // --- Tamper-evidence chain (C-M9 / I-M8) ---
 
