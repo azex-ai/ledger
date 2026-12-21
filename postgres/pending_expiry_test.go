@@ -48,20 +48,29 @@ func newPendingExpiryFixture(t *testing.T, currencyCode string) pendingExpiryFix
 	}
 }
 
-func (f pendingExpiryFixture) add(t *testing.T, holder int64, amount int64, key string) {
+func (f pendingExpiryFixture) add(t *testing.T, holder int64, amount int64, key string) *core.Journal {
 	t.Helper()
-	_, err := f.ps.AddPending(context.Background(), core.AddPendingInput{
+	j, err := f.ps.AddPending(context.Background(), core.AddPendingInput{
 		AccountHolder: holder, CurrencyUID: f.curUID, Amount: decimal.NewFromInt(amount),
 		IdempotencyKey: postgrestest.UniqueKey(key), Source: "test",
 	})
 	require.NoError(t, err)
+	return j
 }
 
 func (f pendingExpiryFixture) confirm(t *testing.T, holder int64, amount int64, key string) {
 	t.Helper()
+	f.confirmNamed(t, holder, amount, "", key)
+}
+
+// confirmNamed confirms amount of the deposit whose deposit_pending journal
+// is depositUID ("" = not named, the pre-2026-12-22 call shape).
+func (f pendingExpiryFixture) confirmNamed(t *testing.T, holder int64, amount int64, depositUID, key string) {
+	t.Helper()
 	_, err := f.ps.ConfirmPending(context.Background(), core.ConfirmPendingInput{
 		AccountHolder: holder, CurrencyUID: f.curUID, Amount: decimal.NewFromInt(amount),
-		IdempotencyKey: postgrestest.UniqueKey(key), Source: "test",
+		PendingJournalUID: depositUID,
+		IdempotencyKey:    postgrestest.UniqueKey(key), Source: "test",
 	})
 	require.NoError(t, err)
 }
@@ -73,14 +82,29 @@ func (f pendingExpiryFixture) pending(t *testing.T, holder int64) decimal.Decima
 	return bal
 }
 
-// expiryGap separates "old" pending journals from "fresh" ones in the tests
-// that need both on one dimension. journals.created_at is append-only
-// (migration 018), so the only way to age a journal is to wait; the sweep
-// threshold sits in the middle of the gap so neither side is near the cutoff.
-const (
-	expiryGap       = 1200 * time.Millisecond
-	expiryThreshold = 600 * time.Millisecond
-)
+// mark reads the DATABASE clock -- the clock journals.created_at and the
+// sweeper's cutoff are on. Every journal committed before mark returns was
+// created strictly before it (its transaction started earlier); every
+// journal posted after mark returns is created at or after it. Used as the
+// sweep cutoff, it splits "old" from "fresh" by the order of the writes, not
+// by wall-clock time: the tests used to sleep 1.2s and sweep with a 600ms
+// threshold, and a loaded shared PostgreSQL taking >600ms over the "fresh"
+// writes turned them old and failed the run.
+func (f pendingExpiryFixture) mark(t *testing.T) time.Time {
+	t.Helper()
+	var now time.Time
+	require.NoError(t, f.pool.QueryRow(context.Background(), `SELECT clock_timestamp()`).Scan(&now))
+	return now
+}
+
+// sweep runs the timeout sweeper with cutoff, everything created before it
+// being past the threshold.
+func (f pendingExpiryFixture) sweep(t *testing.T, ps *postgres.PendingStore, cutoff time.Time) int {
+	t.Helper()
+	n, err := postgres.ExpirePendingBeforeForTest(context.Background(), ps, cutoff)
+	require.NoError(t, err)
+	return n
+}
 
 // TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettled
 // pins F7 (2026-12-21 race audit, db-concurrency/report.md) -- the case the
@@ -99,11 +123,10 @@ func TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettl
 
 	f.add(t, user, 100, "f7a-old-add")
 	f.confirm(t, user, 100, "f7a-old-confirm")
-	time.Sleep(expiryGap)
+	cutoff := f.mark(t)
 	f.add(t, user, 100, "f7a-fresh-add")
 
-	cancelled, err := f.ps.ExpirePendingOlderThan(context.Background(), expiryThreshold)
-	require.NoError(t, err)
+	cancelled := f.sweep(t, f.ps, cutoff)
 	assert.Zero(t, cancelled, "nothing older than the threshold is still pending")
 	bal := f.pending(t, user)
 	assert.True(t, bal.Equal(decimal.NewFromInt(100)),
@@ -121,11 +144,10 @@ func TestPendingStore_ExpirePendingOlderThan_PartialSettleCancelsOnlyStaleRemain
 
 	f.add(t, user, 100, "f7b-old-add")
 	f.confirm(t, user, 30, "f7b-old-confirm")
-	time.Sleep(expiryGap)
+	cutoff := f.mark(t)
 	f.add(t, user, 50, "f7b-fresh-add")
 
-	cancelled, err := f.ps.ExpirePendingOlderThan(context.Background(), expiryThreshold)
-	require.NoError(t, err)
+	cancelled := f.sweep(t, f.ps, cutoff)
 	assert.Equal(t, 1, cancelled)
 	bal := f.pending(t, user)
 	assert.True(t, bal.Equal(decimal.NewFromInt(50)),
@@ -264,19 +286,18 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 	f.add(t, stuck, 100, "f7e-stuck-old-add") // never confirms
 	f.add(t, control, 100, "f7e-control-old-add")
 	f.confirm(t, control, 100, "f7e-control-old-confirm") // confirmed before the cutoff
-	time.Sleep(expiryGap)
+	cutoff := f.mark(t)
 	f.add(t, stuck, 100, "f7e-stuck-fresh-add")
 	f.confirm(t, stuck, 100, "f7e-stuck-fresh-confirm") // the active depositor's next deposit
 	f.add(t, control, 40, "f7e-control-fresh-add")      // ordinary fresh pending
 
-	cancelled, err := ps.ExpirePendingOlderThan(ctx, expiryThreshold)
-	require.NoError(t, err)
+	cancelled := f.sweep(t, ps, cutoff)
 	assert.Zero(t, cancelled, "known limit: the stuck 100 is not provably stale, so nothing is released")
 	assert.True(t, f.pending(t, stuck).Equal(decimal.NewFromInt(100)))
 	assert.True(t, f.pending(t, control).Equal(decimal.NewFromInt(40)), "fresh money is never released")
 	assert.Equal(t, int64(1), rec.last(t), "the stuck dimension -- and only it -- is counted")
 
-	blocked, err := ps.ListPendingExpiryBlocked(ctx, expiryThreshold)
+	blocked, err := postgres.ListPendingExpiryBlockedBeforeForTest(ctx, ps, cutoff)
 	require.NoError(t, err)
 	require.Len(t, blocked, 1)
 	assert.Equal(t, stuck, blocked[0].AccountHolder)
@@ -291,10 +312,9 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 		Reason: "stuck pending, verified never arrived", IdempotencyKey: postgrestest.UniqueKey("f7e-operator-cancel"), Source: "operator",
 	})
 	require.NoError(t, err)
-	_, err = ps.ExpirePendingOlderThan(ctx, expiryThreshold)
-	require.NoError(t, err)
+	f.sweep(t, ps, cutoff)
 	assert.Zero(t, rec.last(t), "cleared once the operator released it")
-	blocked, err = ps.ListPendingExpiryBlocked(ctx, expiryThreshold)
+	blocked, err = postgres.ListPendingExpiryBlockedBeforeForTest(ctx, ps, cutoff)
 	require.NoError(t, err)
 	assert.Empty(t, blocked)
 }
@@ -307,76 +327,87 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 // never both, never neither -- and the fresh 30 must never be released.
 // Whichever side loses fails cleanly: the confirm with
 // ErrInsufficientBalance, a sweeper by standing down.
+//
+// Run twice: with the confirm naming the deposit it settles (the per-deposit
+// path, I-72) and without (the fungible path every pre-2026-12-22 caller is
+// on). The cutoff is read from the database clock after the old deposits and
+// before the race, so the fresh 30 is fresh by construction however long the
+// race takes on a loaded server.
 func TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit(t *testing.T) {
-	f := newPendingExpiryFixture(t, "USDT-F7F")
-	ctx := context.Background()
-	const holders = 12
-	holderOf := func(i int) int64 { return 97100 + int64(i) }
-	for i := range holders {
-		f.add(t, holderOf(i), 100, fmt.Sprintf("f7f-old-%d", i))
-	}
-	// Wider than expiryGap/expiryThreshold: the staggered burst plus the
-	// trailing sweep must finish while the fresh 30 is still inside the
-	// threshold, or the trailing sweep would (rightly) release it.
-	const raceGap, raceThreshold = 3 * time.Second, 2 * time.Second
-	time.Sleep(raceGap)
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("named=%v", named), func(t *testing.T) {
+			f := newPendingExpiryFixture(t, fmt.Sprintf("USDT-F7F-%v", named))
+			ctx := context.Background()
+			const holders = 12
+			holderOf := func(i int) int64 { return 97100 + int64(i) }
+			var deposits [holders]string
+			for i := range holders {
+				deposits[i] = f.add(t, holderOf(i), 100, fmt.Sprintf("f7f-old-%d", i)).UID
+			}
+			cutoff := f.mark(t)
 
-	var (
-		wg          sync.WaitGroup
-		start       = make(chan struct{})
-		sweepErrs   [3]error
-		confirmErrs [holders]error
-		addErrs     [holders]error
-	)
-	for k := range sweepErrs {
-		wg.Go(func() {
-			<-start
-			_, sweepErrs[k] = f.ps.ExpirePendingOlderThan(ctx, raceThreshold)
+			var (
+				wg          sync.WaitGroup
+				start       = make(chan struct{})
+				sweepErrs   [3]error
+				confirmErrs [holders]error
+				addErrs     [holders]error
+			)
+			for k := range sweepErrs {
+				wg.Go(func() {
+					<-start
+					_, sweepErrs[k] = postgres.ExpirePendingBeforeForTest(ctx, f.ps, cutoff)
+				})
+			}
+			for i := range holders {
+				wg.Go(func() {
+					<-start
+					// Staggered only so both orders occur (an undelayed
+					// confirm nearly always beats a sweeper's candidate
+					// query); correctness does not depend on it.
+					time.Sleep(time.Duration(i%4) * 50 * time.Millisecond)
+					in := core.ConfirmPendingInput{
+						AccountHolder: holderOf(i), CurrencyUID: f.curUID, Amount: decimal.NewFromInt(100),
+						IdempotencyKey: postgrestest.UniqueKey(fmt.Sprintf("f7f-confirm-%d", i)), Source: "test",
+					}
+					if named {
+						in.PendingJournalUID = deposits[i]
+					}
+					_, confirmErrs[i] = f.ps.ConfirmPending(ctx, in)
+				})
+				wg.Go(func() {
+					<-start
+					_, addErrs[i] = f.ps.AddPending(ctx, core.AddPendingInput{
+						AccountHolder: holderOf(i), CurrencyUID: f.curUID, Amount: decimal.NewFromInt(30),
+						IdempotencyKey: postgrestest.UniqueKey(fmt.Sprintf("f7f-fresh-%d", i)), Source: "test",
+					})
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			for _, err := range sweepErrs {
+				require.NoError(t, err)
+			}
+			// A sweeper that lost every race on some holder leaves it to the
+			// next call: run one more, uncontended, before judging the end
+			// state.
+			f.sweep(t, f.ps, cutoff)
+
+			var sweptFirst, confirmedFirst int
+			for i := range holders {
+				require.NoError(t, addErrs[i], "holder %d", i)
+				if confirmErrs[i] != nil {
+					require.ErrorIs(t, confirmErrs[i], core.ErrInsufficientBalance, "holder %d", i)
+					sweptFirst++
+				} else {
+					confirmedFirst++
+				}
+				bal := f.pending(t, holderOf(i))
+				assert.True(t, bal.Equal(decimal.NewFromInt(30)),
+					"holder %d: the stale 100 leaves exactly once and the fresh 30 stays; pending=%s (confirm err=%v)", i, bal, confirmErrs[i])
+			}
+			t.Logf("named=%v holders=%d sweeper-first=%d confirm-first=%d", named, holders, sweptFirst, confirmedFirst)
 		})
 	}
-	for i := range holders {
-		wg.Go(func() {
-			<-start
-			// Staggered so both orders occur: a sweeper's own setup (cutoff,
-			// candidate list) is slower than a confirm, so an undelayed
-			// confirm nearly always wins.
-			time.Sleep(time.Duration(i%4) * 150 * time.Millisecond)
-			_, confirmErrs[i] = f.ps.ConfirmPending(ctx, core.ConfirmPendingInput{
-				AccountHolder: holderOf(i), CurrencyUID: f.curUID, Amount: decimal.NewFromInt(100),
-				IdempotencyKey: postgrestest.UniqueKey(fmt.Sprintf("f7f-confirm-%d", i)), Source: "test",
-			})
-		})
-		wg.Go(func() {
-			<-start
-			_, addErrs[i] = f.ps.AddPending(ctx, core.AddPendingInput{
-				AccountHolder: holderOf(i), CurrencyUID: f.curUID, Amount: decimal.NewFromInt(30),
-				IdempotencyKey: postgrestest.UniqueKey(fmt.Sprintf("f7f-fresh-%d", i)), Source: "test",
-			})
-		})
-	}
-	close(start)
-	wg.Wait()
-
-	for _, err := range sweepErrs {
-		require.NoError(t, err)
-	}
-	// A sweeper that lost every race on some holder leaves it to the next
-	// call: run one more, uncontended, before judging the end state.
-	_, err := f.ps.ExpirePendingOlderThan(ctx, raceThreshold)
-	require.NoError(t, err)
-
-	var sweptFirst, confirmedFirst int
-	for i := range holders {
-		require.NoError(t, addErrs[i], "holder %d", i)
-		if confirmErrs[i] != nil {
-			require.ErrorIs(t, confirmErrs[i], core.ErrInsufficientBalance, "holder %d", i)
-			sweptFirst++
-		} else {
-			confirmedFirst++
-		}
-		bal := f.pending(t, holderOf(i))
-		assert.True(t, bal.Equal(decimal.NewFromInt(30)),
-			"holder %d: the stale 100 leaves exactly once and the fresh 30 stays; pending=%s (confirm err=%v)", i, bal, confirmErrs[i])
-	}
-	t.Logf("holders=%d sweeper-first=%d confirm-first=%d", holders, sweptFirst, confirmedFirst)
 }

@@ -184,3 +184,30 @@ func AcquireClusterLockSharedForTest(databaseURL string) (func(), error) {
 		time.Sleep(clusterLockPollInterval)
 	}
 }
+
+// ExpirePendingBeforeForTest runs the timeout sweeper with an explicit
+// cutoff instead of now() - threshold. Tests read the cutoff from the
+// database clock (DBClockForTest) between their old and fresh writes, so
+// "old" and "fresh" are decided by the order of the writes, not by how long
+// a loaded shared PostgreSQL took to post them.
+func ExpirePendingBeforeForTest(ctx context.Context, s *PendingStore, cutoff time.Time) (int, error) {
+	clsIDs, err := s.resolveClassificationIDs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return s.expirePendingBefore(ctx, clsIDs, cutoff)
+}
+
+// ListPendingExpiryBlockedBeforeForTest is ListPendingExpiryBlocked with an
+// explicit cutoff (see ExpirePendingBeforeForTest).
+func ListPendingExpiryBlockedBeforeForTest(ctx context.Context, s *PendingStore, cutoff time.Time) ([]core.PendingExpiryBlocked, error) {
+	clsIDs, err := s.resolveClassificationIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cls, err := s.ledger.dims.classByUIDOrErr(ctx, s.q, clsIDs.pending)
+	if err != nil {
+		return nil, err
+	}
+	return s.listPendingExpiryBlockedBefore(ctx, cls.ID, cutoff)
+}

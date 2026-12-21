@@ -71,9 +71,15 @@ func TestFunctionExecuteACL_IsExactlyTheDocumentedWhitelist(t *testing.T) {
 	// so the grant went with it and this list is five again. Recorded because
 	// "the whitelist shrank" is exactly the kind of change that should be
 	// deliberate.
+	//
+	// ledger_pending_lots (migration 037) is a read: the pending timeout
+	// sweeper and ConfirmPending / CancelPending's named-deposit check call
+	// it as ledger_app, and ledger-cli `pending blocked` reaches it through
+	// ListPendingExpiryBlocked, which a read-only credential may run.
 	want := map[string][]string{
 		"ledger_app": {
 			"ledger_create_monthly_partition(text,date,date)",
+			"ledger_pending_lots(bigint,bigint,bigint)",
 			"ledger_rebalance_default_partition(date,date)",
 			"ledger_record_anchor_observation(uuid,bigint,bytea)",
 			"ledger_reject_unknown_normal_side(text)",
@@ -81,6 +87,7 @@ func TestFunctionExecuteACL_IsExactlyTheDocumentedWhitelist(t *testing.T) {
 			"ledger_signed_delta(text,numeric,numeric)",
 		},
 		"ledger_ro": {
+			"ledger_pending_lots(bigint,bigint,bigint)",
 			"ledger_reject_unknown_normal_side(text)",
 			"ledger_signed_amount(text,text,numeric)",
 			"ledger_signed_delta(text,numeric,numeric)",
