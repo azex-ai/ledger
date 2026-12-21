@@ -172,6 +172,43 @@ row count. The internal queries `GetBalanceTrendGapFill`,
 `ListSnapshotsByDateRange` have been consolidated into `ListBalanceHistory`.
 Use the public snapshot and trend readers to obtain balances.
 
+### service.Worker setters: SetEventDeliverer, SetFullReconciler, SetPartitionService, SetAttestor, SetPool, SetAuthVerifier, SetRuntimeRoleWarning, SetLocalPoller, AllowSilent
+
+Each of these now returns `error`. Configure the Worker before `Run` and
+check the result: once `Run` has started, every one of them changes nothing
+and returns an error wrapping `core.ErrInvalidInput`. Run reads the
+configuration once, at startup, and the job loops never re-read it, so a
+late call used to race the running jobs (and `SetEventDeliverer(nil)` turned
+every later tick into a recovered panic). `SetAttestor` can still override
+the anchorless default that `ledger.Service.Worker` wires, between
+`Worker()` and `Run`; it can no longer swap the anchor on a running Worker.
+Callers that ignored the setters' (formerly absent) result still compile;
+`errcheck` will flag them.
+
+### service.Worker.Subscribe
+
+Every `Subscribe` after `Run` now returns an error wrapping
+`core.ErrInvalidInput`, not only the first. Register all in-process handlers
+before starting the Worker. A second `Subscribe` on a running Worker used to
+succeed and race the event_callback loop.
+
+### ledger.Service.EnableOnchain
+
+A second call — including one racing the first — fails with an error
+wrapping `core.ErrConflict` and returns no instance. Exactly one call ever
+succeeds, and `Onchain()` and every `RunInTx` clone return that one
+instance. The second call already failed before; only the wrapped sentinel
+is new, so `errors.Is(err, core.ErrConflict)` now identifies it.
+
+### server.Server optional dependencies
+
+`SetDepositAddressProvider`, `SetDepositIngester`, `SetDeadLetterService`,
+`SetDepositReviewer`, `SetWebhookNonceRecorder`, `SetMetricsHandler` and
+`SetHolderSurface` keep their signatures and are now safe to call while the
+Server is serving. Still wire them before serving:
+`SetWebhookNonceRecorder` in particular leaves replay protection off for
+every callback that arrives before it is installed.
+
 ## [0.7.0] — 2026-11-26
 
 ### All HTTP write routes: reserved `idempotency_key` prefixes

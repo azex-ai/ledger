@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/azex-ai/ledger/core"
@@ -22,7 +23,13 @@ import (
 // 'dead') — the same at-least-once semantics as WebhookDeliverer. Handlers
 // must therefore be idempotent per event UID. A permanently failing handler
 // parks its events in 'dead' rather than stalling the queue forever.
+//
+// Safe for concurrent use: SetPoller and OnEvent may run while ProcessBatch
+// is in flight. ProcessBatch reads the poller once, under mu, and uses that
+// one value for the whole batch, so a batch is never claimed through one
+// poller and marked delivered through another (2026-12-21 race audit F-2).
 type LocalDispatcher struct {
+	mu       sync.Mutex
 	poller   EventPoller
 	callback *CallbackDeliverer
 	logger   core.Logger
@@ -47,13 +54,20 @@ func NewLocalDispatcher(poller EventPoller, logger core.Logger, metrics core.Met
 	}
 }
 
-// SetPoller replaces the event poller. Call before Worker.Run().
+// SetPoller replaces the event poller. Safe to call concurrently with
+// ProcessBatch: a batch already in flight finishes on the poller it started
+// with, the next batch uses the new one. (service.Worker itself refuses
+// SetLocalPoller once it is running; this guard is for direct users of
+// LocalDispatcher.)
 func (d *LocalDispatcher) SetPoller(poller EventPoller) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.poller = poller
 }
 
-// OnEvent registers an in-process callback. Thread-safe to call before
-// Worker.Run(); not safe to call concurrently with Run().
+// OnEvent registers an in-process callback. Safe to call concurrently with
+// ProcessBatch (CallbackDeliverer is copy-on-write); a handler registered
+// mid-batch first sees events from the next batch.
 func (d *LocalDispatcher) OnEvent(fn func(context.Context, core.Event) error) {
 	d.callback.OnEvent(fn)
 }
@@ -62,10 +76,13 @@ func (d *LocalDispatcher) OnEvent(fn func(context.Context, core.Event) error) {
 // handlers, marks each fully-handled event delivered, and schedules failed
 // ones for retry. Returns the number of events processed.
 func (d *LocalDispatcher) ProcessBatch(ctx context.Context, batchSize int) (int, error) {
-	if d.poller == nil {
+	d.mu.Lock()
+	poller := d.poller
+	d.mu.Unlock()
+	if poller == nil {
 		return 0, fmt.Errorf("delivery: local: event poller not configured")
 	}
-	events, err := d.poller.GetPendingEvents(ctx, batchSize)
+	events, err := poller.GetPendingEvents(ctx, batchSize)
 	if err != nil {
 		return 0, fmt.Errorf("delivery: local: poll: %w", err)
 	}
@@ -91,7 +108,7 @@ func (d *LocalDispatcher) ProcessBatch(ctx context.Context, batchSize int) (int,
 			// recorded even if the parent was cancelled mid-batch. See
 			// cleanupContext.
 			markCtx, cancel := cleanupContext(ctx)
-			retryErr := d.poller.MarkRetry(markCtx, evt.InternalID, evt.ClaimToken, time.Now().Add(retryDelay(evt.Attempts)))
+			retryErr := poller.MarkRetry(markCtx, evt.InternalID, evt.ClaimToken, time.Now().Add(retryDelay(evt.Attempts)))
 			cancel()
 			if retryErr != nil {
 				d.logger.Error("delivery: local: mark retry failed",
@@ -102,7 +119,7 @@ func (d *LocalDispatcher) ProcessBatch(ctx context.Context, batchSize int) (int,
 			continue
 		}
 		markCtx, cancel := cleanupContext(ctx)
-		markErr := d.poller.MarkDelivered(markCtx, evt.InternalID, evt.ClaimToken)
+		markErr := poller.MarkDelivered(markCtx, evt.InternalID, evt.ClaimToken)
 		cancel()
 		if markErr != nil {
 			d.logger.Error("delivery: local: mark delivered failed",

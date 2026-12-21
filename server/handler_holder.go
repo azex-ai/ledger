@@ -378,11 +378,12 @@ func (s *Server) handleHolderGetDepositAddress(w http.ResponseWriter, r *http.Re
 		httpx.Error(w, bizcode.New(10101, "unauthenticated"))
 		return
 	}
-	if s.depositAddresses == nil {
+	addresses := s.depositAddresses.Load()
+	if addresses == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
-	addr, err := s.depositAddresses.GetDepositAddress(r.Context(), holder)
+	addr, err := addresses.GetDepositAddress(r.Context(), holder)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -399,11 +400,12 @@ func (s *Server) handleHolderEnsureDepositAddress(w http.ResponseWriter, r *http
 		httpx.Error(w, bizcode.New(10101, "unauthenticated"))
 		return
 	}
-	if s.depositAddresses == nil {
+	addresses := s.depositAddresses.Load()
+	if addresses == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
-	addr, err := s.depositAddresses.EnsureDepositAddress(r.Context(), holder)
+	addr, err := addresses.EnsureDepositAddress(r.Context(), holder)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -425,7 +427,7 @@ func (s *Server) SetHolderSurface(cfg HolderConfig, holders core.HolderReader) e
 	if holders == nil {
 		return fmt.Errorf("server: holder surface: nil HolderReader")
 	}
-	s.holder = &holderSurface{cfg: cfg, holders: holders}
+	s.holder.Store(&holderSurface{cfg: cfg, holders: holders})
 	return nil
 }
 
@@ -434,7 +436,7 @@ func (s *Server) SetHolderSurface(cfg HolderConfig, holders core.HolderReader) e
 // reveals nothing.
 func (s *Server) withHolderSurface(h func(*holderSurface, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		hs := s.holder
+		hs := s.holder.Load()
 		if hs == nil {
 			httpx.Error(w, httpx.ErrNotFound("not found"))
 			return
@@ -447,7 +449,7 @@ func (s *Server) withHolderSurface(h func(*holderSurface, http.ResponseWriter, *
 // that resolves the (late-bound) surface config per request.
 func (s *Server) holderTokenAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hs := s.holder
+		hs := s.holder.Load()
 		if hs == nil {
 			httpx.Error(w, httpx.ErrNotFound("not found"))
 			return

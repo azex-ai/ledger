@@ -5,13 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"sync"
 
 	"github.com/azex-ai/ledger/core"
 )
 
 // CallbackDeliverer delivers events via synchronous function callbacks.
 // Used in library mode where the caller registers handlers directly.
+//
+// Safe for concurrent use: OnEvent may run while Deliver is iterating.
+// handlers is copy-on-write -- OnEvent never mutates a slice a reader may
+// hold, it publishes a fresh one under mu -- so Deliver only needs the lock
+// long enough to take the slice header, and a handler that is slow (or that
+// itself calls OnEvent) never blocks registration. Before this, OnEvent
+// appended to the same slice Deliver ranged over with no shared lock, which
+// the race detector flagged when Worker.Subscribe was called a second time
+// after Worker.Run (2026-12-21 race audit F-1).
 type CallbackDeliverer struct {
+	mu       sync.Mutex
 	handlers []func(context.Context, core.Event) error
 }
 
@@ -22,7 +33,11 @@ func NewCallbackDeliverer() *CallbackDeliverer {
 
 // OnEvent registers a callback handler for events.
 func (d *CallbackDeliverer) OnEvent(fn func(context.Context, core.Event) error) {
-	d.handlers = append(d.handlers, fn)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	next := make([]func(context.Context, core.Event) error, len(d.handlers), len(d.handlers)+1)
+	copy(next, d.handlers)
+	d.handlers = append(next, fn)
 }
 
 // Deliver calls all registered handlers synchronously. Every handler sees
@@ -37,8 +52,11 @@ func (d *CallbackDeliverer) OnEvent(fn func(context.Context, core.Event) error) 
 // Worker.runLoop's own recover, silently skip the rest of this batch's
 // handlers and events).
 func (d *CallbackDeliverer) Deliver(ctx context.Context, event core.Event) error {
+	d.mu.Lock()
+	handlers := d.handlers
+	d.mu.Unlock()
 	var errs []error
-	for i, h := range d.handlers {
+	for i, h := range handlers {
 		if err := d.invoke(ctx, i, h, event); err != nil {
 			errs = append(errs, err)
 		}
