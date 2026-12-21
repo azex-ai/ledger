@@ -18,6 +18,12 @@ below note which artifact a change affects.
 
 ### Changed
 
+- The pending timeout sweeper no longer releases a deposit still inside its
+  window, and it sweeps a `(holder, currency)` again after its first expiry
+  (I-72). `ledger-cli reorgs resolve` requires `--last-seen-at`. A reorg
+  detected after close-out opens a new anomaly row (migration 033, I-63).
+  See [upgrade notes](docs/BREAKING.md).
+
 - Go modules require 1.26.12. The workspace prefers 1.27.5. Rebuild host
   binaries with the patched toolchain.
 - Balance-locking writes require statement-level snapshots. Use

@@ -72,6 +72,48 @@ including case variants of the field name, return HTTP 400.
 Pass a nonzero holder and a currency UID. Queries with incomplete filters
 stay disabled. Use the same page size on the server and client for hydration.
 
+### `postgres.DepositReorgStore.ResolveReorg` takes the `last_seen_at` it was decided on; `ledger-cli reorgs resolve` needs `--last-seen-at`
+
+`ResolveReorg(ctx, kind, bookingUID, resolution, seenLastSeenAt time.Time)`.
+Pass the `LastSeenAt` of the row you decided on, as returned by
+`ListOpenReorgs`. If the recheck has observed the anomaly again since, the
+call returns `core.ErrConflict` and the row stays open. Re-list and decide
+again. A zero time is `core.ErrInvalidInput`. Nothing open is still
+`core.ErrNotFound`. On the CLI, add `--last-seen-at <RFC3339>` copied from
+`reorgs list`.
+
+Behaviour, with migration 033 (`033_deposit_reorgs_reopen`, run it with the
+release): a detection after a close-out now opens a **new** `deposit_reorgs`
+row for the same `(booking_uid, kind)` instead of bumping the closed one. The
+only exception is a deep reorg whose journal is fully reversed. One booking
+can therefore have several rows, at most one of them open. Code that read
+`(booking_uid, kind)` as a unique key over all rows must filter on
+`resolved_at <= 'epoch'` or pick the newest row. `RecordReorg` advances
+`last_seen_at` strictly on every detection. Migration 033's down script fails
+once any `(booking, kind)` has two rows; it does not delete close-out
+history. See I-63.
+
+### `postgres.PendingStore.ExpirePendingOlderThan`: releases only stale pending money, new key format
+
+The sweeper now releases, per `(holder, currency)`, the pending balance minus
+what journals created within the threshold added to it. Before, it released
+the oldest `deposit_pending` journal's amount (capped at the balance), and
+that could be a fresh deposit's money. The returned count is releases this
+call **posted**; replays are no longer counted. Expiry journals are keyed
+`pending:expire:holder=<h>:currency=<uid>:through_entry=<id>`, not
+`pending:expire:journal=<id>`. Both forms are inside the reserved
+`pending:expire:` prefix. Anything that parsed the old key to find "the
+expired deposit" must stop: a release is not tied to one deposit. See I-72.
+
+### Generated PostgreSQL queries: pending expiry and deposit reorgs
+
+`sqlcgen.Queries.ListPendingJournalsOlderThan` (with
+`ListPendingJournalsOlderThanParams` / `ListPendingJournalsOlderThanRow`) is
+replaced by `ListPendingExpiryCandidates` and `GetPendingExpiryState`.
+`sqlcgen.Queries.RecordDepositReorg` returns `(int64, error)`; its params gain
+`Handled`. `sqlcgen.ResolveDepositReorgParams` gains `SeenLastSeenAt`. New:
+`JournalFullyReversed`. Use the `postgres` store methods instead.
+
 ### Generated PostgreSQL queries
 
 Applications using the supported Go facade need no generated-code changes.

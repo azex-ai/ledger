@@ -1666,20 +1666,33 @@ add-on) governs what happens next. **`manual` is the default.**
    record — the correction lives in the journal, not the booking (I-2's
    append-only rule applies here exactly as it does everywhere else).
 4. **If the transaction reappears** (re-mined, same effect) before you've
-   posted a reversal: no action needed, this was a false alarm — file it as
-   one for tuning the recheck window/confirmation threshold if it recurs.
+   posted a reversal: no reversal needed, this was a false alarm. Close it
+   out (step 5) with a note saying so, and file it for tuning the recheck
+   window/confirmation threshold if it recurs. If the transaction leaves the
+   chain again later, the next detection opens a **new** row for the same
+   booking. Your closed row and note stay as history.
 5. **Close the anomaly out.** Nothing else will: the transaction is still
    off chain after you reverse it, so the recheck loop keeps finding the
    anomaly true and keeps re-alerting — every tick, forever — until an
    operator says what was done about it.
    ```bash
    ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg \
+     --last-seen-at <last_seen_at from reorgs list> \
      --note "reversed journal <uid>, verified absent on <explorer/second RPC>"
    ```
    `--note` is required: it is the only record of why an alert stopped
    firing, and "we looked at it" must be distinguishable from "somebody
-   silenced it". A second `resolve` on the same anomaly affects zero rows
+   silenced it". `--last-seen-at` is required too. Copy it exactly from
+   `reorgs list` for the row you decided on. If the recheck has observed the
+   anomaly again since then, the close-out is refused (`conflict`) and the
+   row stays open: re-list, check the new observation, and resolve again. A
+   second `resolve` on an anomaly that is already closed affects zero rows
    and reports not-found rather than overwriting the first operator's note.
+   Once the booking's journal is **fully** reversed, later detections of the
+   still-missing transaction do not reopen the anomaly. Without a full
+   reversal (no reversal, or only a partial one), any later detection opens
+   a new row, because a credit still stands on a transaction that is not on
+   chain.
 6. File the incident per the after-action checklist below regardless of
    outcome — a `manual`-policy deep reorg alert firing at all is worth
    understanding (chain instability, RPC provider issue, or a confirmation
