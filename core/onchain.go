@@ -246,8 +246,11 @@ type DepositReorg struct {
 	// is checked against -- see StateVersion.
 	LastSeenAt time.Time `json:"last_seen_at"`
 	// TxIncluded is the latest observed conclusion: whether the anomaly's
-	// transaction is on the canonical chain. Both kinds open on a miss
-	// (false); the recheck records every flip.
+	// transaction is on the canonical chain. A first episode opens on a miss
+	// (false); the recheck records every flip while the episode is open. Once
+	// resolved it is frozen (migration 038's guard): it is the conclusion the
+	// close-out was decided on, and a later observation reopens the anomaly
+	// only if it differs (I-63).
 	TxIncluded bool `json:"tx_included"`
 	// StateVersion changes only when TxIncluded flips (and is set when the
 	// episode opens); values are unique across all rows. It is the
@@ -261,10 +264,58 @@ type DepositReorg struct {
 	// resolved it. Use IsOpen rather than comparing timestamps at call sites.
 	ResolvedAt time.Time `json:"resolved_at"`
 	Resolution string    `json:"resolution"`
+	// Disposition is what the closing operator did (ReorgDisposition); ""
+	// while open, and on rows closed before migration 038.
+	Disposition ReorgDisposition `json:"disposition"`
 }
 
 // IsOpen reports whether this anomaly still needs human attention.
 func (r DepositReorg) IsOpen() bool { return r.ResolvedAt.Unix() <= 0 }
+
+// ReorgDisposition is what an operator did about a DepositReorg episode
+// when closing it out -- the machine-readable half of the close-out, next to
+// the free-text Resolution note. It is required on every close-out (there is
+// no default: "what happened to the money" is the one thing an audit of a
+// reorg must be able to count, and a default would record a decision nobody
+// made). Rows closed before migration 038 carry "".
+//
+// It does not decide whether a later observation reopens the anomaly: that
+// is decided by the observation alone (the resolved episode's frozen
+// TxIncluded, I-63), so a mistaken disposition can never silence a
+// transaction that comes back or leaves again.
+type ReorgDisposition string
+
+const (
+	// ReorgDispositionReversed (deep_reorg): the credit was reversed, in
+	// whole or in part, by a reversal journal of the anomaly's JournalUID.
+	// Close-out checks that at least one such reversal exists.
+	ReorgDispositionReversed ReorgDisposition = "reversed"
+	// ReorgDispositionAcceptedLoss (deep_reorg): the transaction is gone and
+	// the credit is left standing -- the platform absorbs it (the holder
+	// already withdrew, the amount is below the cost of recovery, ...).
+	ReorgDispositionAcceptedLoss ReorgDisposition = "accepted_loss"
+	// ReorgDispositionCredited (shallow_reorg_failed): the transaction was
+	// real after all and the holder was made whole by a manual credit.
+	ReorgDispositionCredited ReorgDisposition = "credited"
+	// ReorgDispositionFalsePositive (either kind): on inspection nothing was
+	// owed in either direction -- a deep reorg whose transaction is on chain
+	// after all (the credit stands correctly), or a shallow-reorg failure
+	// whose transaction really is gone (the failure stands correctly).
+	ReorgDispositionFalsePositive ReorgDisposition = "false_positive"
+)
+
+// ValidFor reports whether d is a disposition an operator may close out an
+// anomaly of kind with. The empty string is never valid.
+func (d ReorgDisposition) ValidFor(kind string) bool {
+	switch kind {
+	case ReorgKindDeepReorg:
+		return d == ReorgDispositionReversed || d == ReorgDispositionAcceptedLoss || d == ReorgDispositionFalsePositive
+	case ReorgKindShallowReorgFailed:
+		return d == ReorgDispositionCredited || d == ReorgDispositionFalsePositive
+	default:
+		return false
+	}
+}
 
 // SweepNativeToken is the sentinel token key for a chain's native asset
 // (ETH, ...) in ChainConfig.SweepTokens / SweepPolicy.Token -- native assets

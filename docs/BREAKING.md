@@ -226,9 +226,19 @@ including case variants of the field name, return HTTP 400.
 Pass a nonzero holder and a currency UID. Queries with incomplete filters
 stay disabled. Use the same page size on the server and client for hydration.
 
-### `postgres.DepositReorgStore.ResolveReorg` takes the `state_version` it was decided on; `ledger-cli reorgs resolve` needs `--state-version`; `service.ReorgRecorder` gains `RecordReorgObservation`
+### `postgres.DepositReorgStore.ResolveReorg` takes a disposition and the `state_version` it was decided on; `ledger-cli reorgs resolve` needs `--disposition` and `--state-version`; `service.ReorgRecorder` gains `RecordReorgObservation`
 
-`ResolveReorg(ctx, kind, bookingUID, resolution, seenStateVersion int64)`.
+`ResolveReorg(ctx, kind, bookingUID string, disposition core.ReorgDisposition, resolution string, seenStateVersion int64)`.
+
+`disposition` is required, with no default (migration 038): `reversed`,
+`accepted_loss` or `false_positive` for `deep_reorg`; `credited` or
+`false_positive` for `shallow_reorg_failed`. Anything else, including `""`,
+is `core.ErrInvalidInput`. `reversed` is also `core.ErrInvalidInput` until a
+reversal journal of the anomaly's `JournalUID` exists (a partial one
+counts). On the CLI, add `--disposition <D>`. `core.DepositReorg` gains
+`Disposition` (JSON `disposition`; `""` while open and on rows closed before
+038). The disposition is recorded for audit and never affects reopening.
+
 Pass the `StateVersion` of the row you decided on, as returned by
 `ListOpenReorgs`. It changes only when the recheck records the opposite
 conclusion about the transaction (on chain <-> off chain); repeated
@@ -251,18 +261,35 @@ the conclusion is written. `postgres.DepositReorgStore` implements it. A
 custom `ReorgRecorder` must add it: without flips recorded, a close-out
 decided on "tx back on chain" cannot be refused when the tx leaves again.
 
-Behaviour, with migration 035 (`035_deposit_reorgs_reopen`, run it with the
-release): a detection after a close-out now opens a **new** `deposit_reorgs`
-row for the same `(booking_uid, kind)` instead of bumping the closed one. The
-only exception is a deep reorg whose journal is fully reversed. One booking
-can therefore have several rows, at most one of them open. Code that read
+Behaviour, with migrations 035 (`035_deposit_reorgs_reopen`) and 038
+(`038_deposit_reorgs_disposition`), run them with the release: a closed-out
+anomaly is reopened as a **new** `deposit_reorgs` row for the same
+`(booking_uid, kind)` when -- and only when -- the recheck observes the
+opposite of the `tx_included` it was closed on (the tx came back after a
+close-out decided on "gone", or left again after one decided on "back").
+The same conclusion again reopens nothing, whatever the disposition.
+`RecordReorg` after a close-out with nothing open writes nothing (it used to
+reopen unless the deep reorg's journal was fully reversed);
+`RecordReorgObservation` with no open row reopens on a contradiction, and
+the recheck now also calls it for every in-window confirmed deposit it finds
+on chain (`tx_included = true`), which records nothing for a booking with no
+anomaly history. A custom `ReorgRecorder` must follow the same split or the
+"tx came back after a reversal" case is never reported. One booking can
+therefore have several rows, at most one of them open. Code that read
 `(booking_uid, kind)` as a unique key over all rows must filter on
 `resolved_at <= 'epoch'` or pick the newest row. `RecordReorg` advances
 `last_seen_at` strictly on every detection; that column is no longer what a
 close-out is compared against. Migration 035 also adds `tx_included`,
 `state_version` (own sequence) and `state_changed_at`. Migration 035's down script fails
 once any `(booking, kind)` has two rows; it does not delete close-out
-history. See I-63.
+history. Migration 038 adds `disposition` (with CHECKs: per-kind
+vocabulary, `''` on open rows) and the `deposit_reorgs_guard` trigger: a
+row must be inserted open, a resolved row cannot be updated at all, an open
+row cannot change which anomaly it records, and the update that resolves it
+must set a disposition. Code (or an operator) that edited resolved rows in
+place, or inserted rows already resolved, now gets a `check_violation`.
+038's down script drops the trigger and the column (dispositions are lost;
+notes stay). See I-63.
 
 ### `postgres.PendingStore.ExpirePendingOlderThan`: releases only stale pending money, new key format
 
@@ -302,10 +329,13 @@ a large deployment pre-build it as RUNBOOK §23 shows.
 `sqlcgen.Queries.ListPendingJournalsOlderThan` (with
 `ListPendingJournalsOlderThanParams` / `ListPendingJournalsOlderThanRow`) is
 replaced by `ListPendingExpiryCandidates` and `GetPendingExpiryState`.
-`sqlcgen.Queries.RecordDepositReorg` returns `(int64, error)`; its params gain
-`Handled`. `sqlcgen.ResolveDepositReorgParams` gains `SeenStateVersion`.
-`sqlcgen.DepositReorg` gains `TxIncluded`, `StateVersion`, `StateChangedAt`.
-New: `JournalFullyReversed`, `RecordDepositReorgObservation`,
+`sqlcgen.Queries.RecordDepositReorg` returns `(int64, error)` and opens only
+an anomaly's first episode (its params are unchanged; an interim `Handled`
+field and the `JournalFullyReversed` query were removed again before
+release). `sqlcgen.ResolveDepositReorgParams` gains `SeenStateVersion` and
+`Disposition`. `sqlcgen.DepositReorg` gains `TxIncluded`, `StateVersion`,
+`StateChangedAt`, `Disposition`. New: `BumpOpenDepositReorg`,
+`ReopenDepositReorg`, `JournalHasReversal`, `RecordDepositReorgObservation`,
 `ListPendingExpiryBlocked`, `PendingExpiryCutoff`.
 `ListPendingExpiryCandidates` was rewritten (same parameters and row). Use the `postgres` store methods instead.
 

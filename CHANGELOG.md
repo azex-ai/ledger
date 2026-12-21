@@ -23,8 +23,16 @@ below note which artifact a change affects.
   (I-72). `ledger-cli reorgs resolve` requires `--state-version`, and is
   refused only if the recheck recorded the opposite conclusion (tx on / off
   chain) since it was listed; `service.ReorgRecorder` gains
-  `RecordReorgObservation`. A reorg detected after close-out opens a new
-  anomaly row (migration 035, I-63).
+  `RecordReorgObservation`. A closed-out reorg anomaly reopens as a new row
+  only when the recheck observes the opposite of the conclusion it was
+  closed on -- the tx came back, or left again -- and no longer on every
+  recheck tick inside the window after an accepted loss, a judged false
+  positive or a partial reversal; a tx that comes back after its credit was
+  reversed is now reported. `ledger-cli reorgs resolve` also requires
+  `--disposition` (`reversed` | `accepted_loss` | `false_positive` for deep
+  reorgs, `credited` | `false_positive` for failed shallow ones; `reversed`
+  needs a reversal journal), and a resolved row can no longer be edited
+  (migrations 035 and 038, I-63).
   The sweeper's candidate query no longer scans the whole ledger (migration
   036 adds `idx_entries_classification_account`; pre-build it on a large
   deployment, RUNBOOK §23), measures its threshold on the database clock,

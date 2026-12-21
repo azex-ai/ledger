@@ -1674,8 +1674,9 @@ add-on) governs what happens next. **`manual` is the default.**
    posted a reversal: no reversal needed, this was a false alarm. Close it
    out (step 5) with a note saying so, and file it for tuning the recheck
    window/confirmation threshold if it recurs. If the transaction leaves the
-   chain again later, the next detection opens a **new** row for the same
-   booking. Your closed row and note stay as history.
+   chain again later, the recheck opens a **new** row for the same booking
+   (your close-out was decided on "back on chain", and this contradicts it).
+   Your closed row and note stay as history.
 5. **Close the anomaly out.** Nothing else will: the transaction is still
    off chain after you reverse it, so the recheck loop keeps finding the
    anomaly true and keeps re-alerting — every tick, forever — until an
@@ -1683,8 +1684,21 @@ add-on) governs what happens next. **`manual` is the default.**
    ```bash
    ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg \
      --state-version <state_version from reorgs list> \
+     --disposition reversed \
      --note "reversed journal <uid>, verified absent on <explorer/second RPC>"
    ```
+   `--disposition` is required and has no default; it records what happened
+   to the money, for audit (`SELECT kind, disposition, count(*) FROM
+   deposit_reorgs WHERE resolved_at > 'epoch' GROUP BY 1, 2`):
+
+   | kind | disposition | when |
+   |---|---|---|
+   | `deep_reorg` | `reversed` | you posted a reversal journal of the row's `journal_uid` (whole or `ReverseJournalFraction`; the close-out is refused until one exists) |
+   | `deep_reorg` | `accepted_loss` | the tx is gone and the credit stays (holder already withdrew, not worth recovering); the platform absorbs it |
+   | `deep_reorg` | `false_positive` | the tx is on chain after all (step 4); the credit stands correctly |
+   | `shallow_reorg_failed` | `credited` | the tx is real; you made the holder whole with a manual credit |
+   | `shallow_reorg_failed` | `false_positive` | the tx really is gone; the failure stands |
+
    `--note` is required: it is the only record of why an alert stopped
    firing, and "we looked at it" must be distinguishable from "somebody
    silenced it". `--state-version` is required too. Copy it from
@@ -1699,11 +1713,17 @@ add-on) governs what happens next. **`manual` is the default.**
    answering "not found"), which is itself worth fixing before closing. A
    second `resolve` on an anomaly that is already closed affects zero rows
    and reports not-found rather than overwriting the first operator's note.
-   Once the booking's journal is **fully** reversed, later detections of the
-   still-missing transaction do not reopen the anomaly. Without a full
-   reversal (no reversal, or only a partial one), any later detection opens
-   a new row, because a credit still stands on a transaction that is not on
-   chain.
+   **When a closed anomaly comes back.** The closed row keeps the
+   `tx_included` you closed it on (`reorgs list` showed it; the
+   `state_version` check guarantees it is what you decided on), and it can
+   no longer change. While the recheck keeps seeing the same thing -- the
+   tx still off chain after you reversed it or wrote it off -- nothing
+   reopens, whatever the disposition. Only the opposite observation opens a
+   new row: the tx came back after you closed it as gone (if you reversed,
+   the holder is now owed the deposit: re-credit it), or left again after
+   you closed it as back. The disposition never decides this, so a wrong
+   one cannot silence a tx that moves. A reader that flaps (a lagging node)
+   produces one new row per flip; fix the reader.
 6. File the incident per the after-action checklist below regardless of
    outcome — a `manual`-policy deep reorg alert firing at all is worth
    understanding (chain instability, RPC provider issue, or a confirmation
@@ -1716,7 +1736,8 @@ terminal and the booking's idempotency key absorbs every future sighting of
 the same transfer, so the ledger cannot re-credit it — only a human can make
 the holder whole. It is the loudest case in the subsystem
 (`deposit.failed_tx_returned`) and it has the same close-out:
-`ledger-cli reorgs resolve --kind shallow_reorg_failed`.
+`ledger-cli reorgs resolve --kind shallow_reorg_failed --disposition
+credited` (or `false_positive` if, on inspection, the tx really is gone).
 
 ### `auto_reverse` — already handled, verify it landed correctly
 

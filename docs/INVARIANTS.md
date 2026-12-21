@@ -17,8 +17,8 @@ codebase for the **Pinned by** identifier to find the test that pins it.
   by a unique `idempotency_key`.
 - **Migration numbers**: the schema's 53 original migrations were squashed into
   a single `001_baseline` (commit `4740c74`), and numbering restarted from
-  `002`. `postgres/sql/migrations/` today holds `001_baseline` through `036`.
-  Sections below that cite a number above `036` — or a pre-squash *filename*
+  `002`. `postgres/sql/migrations/` today holds `001_baseline` through `038`.
+  Sections below that cite a number above `038` — or a pre-squash *filename*
   such as `045_mutation_guards` — are recording history that now survives only
   in git and inside `001_baseline`; the mechanism they describe is in the
   baseline. Where a low number is cited with a filename, the filename is what
@@ -7076,8 +7076,10 @@ a chain reader is configured; the recheck path records
 `service.WithReorgRecheckWindow` only bounds how long the booking is
 re-examined, never how long the record is kept. The close-out half:
 `postgres.DepositReorgStore.ResolveReorg` (compare-and-set on
-`state_version`) and `postgres.DepositReorgStore.RecordReorgObservation`
-(writes only a flip), migration 035.
+`state_version`, required `core.ReorgDisposition`) and
+`postgres.DepositReorgStore.RecordReorgObservation` (flips an open episode,
+reopens a closed one only on a contradicting observation), migrations 035
+and 038.
 
 **Pinned by**:
 - `service.TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow` -- the
@@ -7090,13 +7092,27 @@ re-examined, never how long the record is kept. The close-out half:
 **Closing out does not end visibility of an anomaly that is still
 happening** (F5, 2026-12-21 race audit). A row is one *episode*: at most one
 row per `(booking, kind)` is open (migration 035 narrowed the unique index
-to open rows), and a detection that finds no open row opens a new one, also
-after an operator resolved an earlier episode, whose row and note stay
-untouched. The single exception is a deep reorg whose credited journal is
-fully reversed (reversal journals summing to its whole amount): that is the
-RUNBOOK §12 end state, in which the transaction stays off chain and the
-recheck keeps saying so until the booking leaves its window. A partial
-reversal does not count. `postgres.DepositReorgStore.ResolveReorg` is a
+to open rows). A detection opens an anomaly's first episode; after an
+operator closed one out, whether the anomaly is back is decided by the
+**observation**, not the detection: the resolved row keeps the
+`tx_included` it was closed on (frozen by migration 038's guard -- a
+resolved row cannot be updated, and a row cannot be inserted already
+resolved), and an observation that contradicts it opens a new episode at
+the observed conclusion -- the tx came back after a close-out decided on
+"gone" (a reversed credit on a real deposit is owed to the holder), or left
+again after one decided on "back". The same conclusion again reopens
+nothing, whatever the operator did about the money; the closed row and its
+note stay untouched as history. The recheck offers every in-window "still
+on chain" observation of a confirmed deposit to the store for this, and
+with no anomaly history that records nothing. Each close-out also records a
+`core.ReorgDisposition` (`reversed`, checked against the ledger: a reversal
+journal of the anomaly's journal exists; `accepted_loss`; `credited`;
+`false_positive`), required with no default; it is for audit and never
+affects reopening (review-deposit R-3: before 038 only a deep reorg whose
+credit was fully reversed stayed closed, and every other close-out --
+accepted loss, judged false positive, partial reversal -- reopened on each
+recheck tick while the booking stayed in its window; and a tx that came
+back after a reversal was never reported). `postgres.DepositReorgStore.ResolveReorg` is a
 compare-and-set on the row's **observation state**, not on how recently it
 was observed: each open row carries `tx_included` (the latest conclusion: is
 the transaction on the canonical chain) and a `state_version` that moves only
@@ -7124,10 +7140,21 @@ refuse on; the close-out goes through on the conclusion the ledger has.
 Conversely a reader that flaps (a lagging node answering "not found")
 records flips, and each one refuses a pending close-out until re-listed.
 
-- `postgres.TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled`
-  -- reopen as a new episode (history kept) for an unreversed and for a
-  half-reversed deep reorg and for `shallow_reorg_failed`; stay closed when
-  the credit is fully reversed.
+- `postgres.TestDepositReorgStore_ResolvedConclusionUnchangedDoesNotReopen`
+  -- R-3: closed out while off chain (accepted loss, judged false positive,
+  fully reversed, partly reversed; and `shallow_reorg_failed`), ticks that
+  keep seeing it off chain reopen nothing.
+- `postgres.TestDepositReorgStore_ContradictingObservationAfterResolveReopens`
+  -- closed on "gone" and the tx comes back, closed on "back" and it leaves
+  again, a `shallow_reorg_failed` whose tx comes back: each opens a new
+  episode at the observed conclusion (history kept); an observation with no
+  anomaly history opens nothing.
+- `postgres.TestDepositReorgStore_ResolveRequiresAValidDisposition` -- no
+  default, per-kind vocabulary, `reversed` refused until a reversal journal
+  exists (a partial one counts).
+- `postgres.TestDepositReorgStore_ResolvedEpisodeIsFrozen` -- migration
+  038's guard: a resolved row cannot be updated, a row cannot be born
+  resolved, a close-out needs a disposition.
 - `postgres.TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange` --
   R-1: list, three ticks that see the same conclusion, resolve with the
   listed version: succeeds.
@@ -7138,9 +7165,15 @@ records flips, and each one refuses a pending close-out until re-listed.
 - `postgres.TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne`
   -- a version copied from a closed episode does not close the reopened one.
 - `postgres.TestDepositReorgStore_ConcurrentResolveAndRecheck` -- 30 rounds
-  racing a resolve against a recheck that flips the conclusion (whichever
-  commits first, the anomaly ends up open), and 30 against one that does not
-  (the close-out always succeeds).
+  each racing a resolve against a recheck that flips the conclusion, in both
+  directions (whichever commits first, the anomaly ends up open at the new
+  conclusion), and 30 against one that does not (the close-out always
+  succeeds and nothing reopens, in either commit order: the detection's
+  bump is an UPDATE that waits out the close-out instead of reopening from
+  a stale snapshot).
+- `service.TestOnchain_ReorgRecheck_CloseOutReopensOnlyWhenContradicted` --
+  the same rule through the real recheck inside the window: gone, closed,
+  still gone (nothing), back (reopens), closed, gone (reopens).
 - `service.TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips`
   -- the same through `service.Onchain`'s real recheck: off chain, back,
   gone again; each flip refuses the close-out decided before it.

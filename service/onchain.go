@@ -93,15 +93,22 @@ type DeadLetterRecorder interface {
 // the log retention period, and only an operator's explicit resolution takes
 // it off the queue.
 type ReorgRecorder interface {
-	// RecordReorg opens the anomaly, or bumps an existing open one's
-	// last-seen timestamp. Idempotent per (kind, bookingUID) while open.
+	// RecordReorg records a detection: it opens the anomaly's first
+	// episode, or bumps an open one's last-seen timestamp. Idempotent per
+	// (kind, bookingUID) while open. After a close-out with nothing open it
+	// writes nothing -- reopening is RecordReorgObservation's call, on what
+	// was observed (I-63).
 	RecordReorg(ctx context.Context, kind, bookingUID string, chainID int64, txHash, journalUID string) error
-	// RecordReorgObservation records whether an open anomaly's transaction
-	// was just observed on the canonical chain. Only a change of that
-	// conclusion is written: it moves the row's state version, which is what
-	// an operator's close-out is compared against, so a recheck that saw the
-	// opposite of what the operator decided on refuses the close-out, while
-	// one that saw the same thing again does not (F5 / review-deposit R-1).
+	// RecordReorgObservation records whether an anomaly's transaction was
+	// just observed on the canonical chain. On an open episode only a change
+	// of that conclusion is written: it moves the row's state version, which
+	// is what an operator's close-out is compared against, so a recheck that
+	// saw the opposite of what the operator decided on refuses the close-out,
+	// while one that saw the same thing again does not (F5 / review-deposit
+	// R-1). With no open episode, an observation that contradicts the
+	// conclusion the latest close-out was decided on opens a new episode;
+	// the same conclusion again, or a booking with no anomaly history,
+	// writes nothing (review-deposit R-3).
 	RecordReorgObservation(ctx context.Context, kind, bookingUID string, txIncluded bool) error
 	// ListOpenReorgs returns the oldest unresolved anomalies.
 	ListOpenReorgs(ctx context.Context, limit int32) ([]core.DepositReorg, error)
@@ -2856,7 +2863,7 @@ func (o *Onchain) recordReorgAnomaly(ctx context.Context, kind, bookingUID strin
 	}
 }
 
-// recordReorgObservation records whether an open anomaly's transaction is
+// recordReorgObservation records whether an anomaly's transaction is
 // on chain, as just observed. Only a flip is persisted (ReorgRecorder); the
 // call is made on every observation so the flip is never missed. A write
 // failure is logged, not returned, for the same reason as
@@ -3001,6 +3008,14 @@ func (o *Onchain) recheckOneConfirmedDeposit(ctx context.Context, cache *blockCa
 		// On chain: the miss streak (if any) was noise, same as the shallow
 		// path's clearShallowMiss.
 		o.clearDeepMiss(b.UID)
+		// Offered to the store all the same (review-deposit R-3 follow-up,
+		// I-63): if this booking has a deep reorg closed out while its tx was
+		// off chain -- reversed, accepted as a loss -- the tx being back
+		// contradicts that close-out and reopens the anomaly (a reversed
+		// credit on a real deposit means the holder is owed). With no
+		// anomaly history this records nothing; with an open one it is the
+		// same flip recheckOpenAnomalies records.
+		o.recordReorgObservation(ctx, core.ReorgKindDeepReorg, b.UID, chainID, txHash, true)
 		return nil
 	}
 	o.handleReorg(ctx, b, chainID, o.recordDeepMiss(b.UID))
@@ -3029,6 +3044,9 @@ func (o *Onchain) handleReorg(ctx context.Context, b *core.Booking, chainID int6
 	// An open row may have last recorded the tx back on chain; this
 	// in-window detection is the opposite conclusion and must flip it (a new
 	// row already opens with tx_included = false, so this is then a no-op).
+	// With the anomaly closed out, RecordReorg above wrote nothing, and this
+	// is what decides: a close-out decided on "back on chain" is
+	// contradicted and reopens; one decided on "off chain" is not (I-63).
 	o.recordReorgObservation(ctx, core.ReorgKindDeepReorg, b.UID, chainID, txHash, false)
 
 	if o.reorgPolicy != core.ReorgPolicyAutoReverse {

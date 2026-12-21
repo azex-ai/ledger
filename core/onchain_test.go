@@ -198,3 +198,29 @@ func TestDepositReorg_IsOpen(t *testing.T) {
 	assert.True(t, DepositReorg{ResolvedAt: time.Unix(0, 0)}.IsOpen(), "epoch means open")
 	assert.False(t, DepositReorg{ResolvedAt: time.Now()}.IsOpen())
 }
+
+// TestReorgDisposition_ValidFor pins which close-out dispositions each
+// anomaly kind accepts, and that there is no default: "" is never valid.
+func TestReorgDisposition_ValidFor(t *testing.T) {
+	cases := []struct {
+		d    ReorgDisposition
+		kind string
+		want bool
+	}{
+		{ReorgDispositionReversed, ReorgKindDeepReorg, true},
+		{ReorgDispositionAcceptedLoss, ReorgKindDeepReorg, true},
+		{ReorgDispositionFalsePositive, ReorgKindDeepReorg, true},
+		{ReorgDispositionCredited, ReorgKindDeepReorg, false},
+		{ReorgDispositionCredited, ReorgKindShallowReorgFailed, true},
+		{ReorgDispositionFalsePositive, ReorgKindShallowReorgFailed, true},
+		{ReorgDispositionReversed, ReorgKindShallowReorgFailed, false},
+		{ReorgDispositionAcceptedLoss, ReorgKindShallowReorgFailed, false},
+		{"", ReorgKindDeepReorg, false},
+		{"", ReorgKindShallowReorgFailed, false},
+		{"REVERSED", ReorgKindDeepReorg, false},
+		{ReorgDispositionReversed, "unknown", false},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, c.d.ValidFor(c.kind), "%q for %q", c.d, c.kind)
+	}
+}

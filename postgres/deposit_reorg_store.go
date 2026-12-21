@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/azex-ai/ledger/core"
@@ -40,20 +41,23 @@ func (s *DepositReorgStore) WithDB(db DBTX) *DepositReorgStore {
 // re-detecting the same anomaly on every recheck tick must not append a new
 // row, but must still record that it is STILL observable.
 //
-// With no open row it opens one -- also when an operator already resolved an
-// earlier episode (F5, 2026-12-21 race audit). A resolved row is invisible to
-// HasOpenReorg and ListOpenReorgs, so the old "bump the resolved row" left a
-// tx that left the chain again after a false-alarm close-out, or an anomaly
-// observed while the operator was resolving it, with no open record at all;
-// once the booking was outside the recheck window nothing looked again
-// (I-63). The resolved episode and its note are left untouched as history.
+// With no row at all it opens the anomaly's first episode.
 //
-// The one detection that does NOT reopen: a deep reorg whose credited
-// journal (journalUID) is fully reversed, after an earlier episode was
-// resolved. That is RUNBOOK §12 done -- the tx stays off chain, and the
-// recheck keeps reporting it until the booking leaves its window; reopening
-// then would make a close-out impossible to keep. A partial reversal does
-// not count: the rest of the credit still stands on a tx that is not there.
+// With no open row but an earlier, resolved episode it writes nothing
+// (review-deposit R-3, migration 038). Whether a detection after a close-out
+// is a new episode depends on what was observed, not on the fact of a
+// detection: the resolved row keeps the tx_included it was closed on, and
+// only an observation that contradicts it reopens the anomaly --
+// RecordReorgObservation's job, which the recheck calls on every
+// observation. Before, any detection after a close-out reopened unless the
+// credit was fully reversed, so an accepted loss, a judged false positive or
+// a partial reversal reopened on every tick while the booking stayed inside
+// its recheck window.
+//
+// Two statements, not one: the bump is an UPDATE, which waits out a
+// concurrent close-out and then sees it committed, so a detection racing a
+// resolve does not reopen from a stale snapshot; the insert runs in a fresh
+// snapshot that sees the close-out.
 func (s *DepositReorgStore) RecordReorg(ctx context.Context, kind, bookingUID string, chainID int64, txHash, journalUID string) error {
 	if kind != core.ReorgKindDeepReorg && kind != core.ReorgKindShallowReorgFailed {
 		return fmt.Errorf("postgres: record reorg: unknown kind %q: %w", kind, core.ErrInvalidInput)
@@ -62,9 +66,15 @@ func (s *DepositReorgStore) RecordReorg(ctx context.Context, kind, bookingUID st
 	if err != nil {
 		return fmt.Errorf("postgres: record reorg: %w", err)
 	}
-	handled, err := s.anomalyHandledInLedger(ctx, kind, journalUID)
+	bumped, err := s.q.BumpOpenDepositReorg(ctx, sqlcgen.BumpOpenDepositReorgParams{
+		BookingUid: bookingID,
+		Kind:       kind,
+	})
 	if err != nil {
 		return fmt.Errorf("postgres: record reorg: %w", err)
+	}
+	if bumped > 0 {
+		return nil
 	}
 	if _, err := s.q.RecordDepositReorg(ctx, sqlcgen.RecordDepositReorgParams{
 		Uid:        newUID(),
@@ -73,39 +83,10 @@ func (s *DepositReorgStore) RecordReorg(ctx context.Context, kind, bookingUID st
 		ChainID:    chainID,
 		TxHash:     txHash,
 		JournalUid: journalUID,
-		Handled:    handled,
 	}); err != nil {
 		return fmt.Errorf("postgres: record reorg: %w", err)
 	}
 	return nil
-}
-
-// anomalyHandledInLedger reports whether the ledger's own records show the
-// anomaly kind was dealt with: for a deep reorg, the credited journal fully
-// reversed. A shallow_reorg_failed anomaly (a failed deposit whose tx came
-// back) is remedied by a manual credit the ledger cannot tie to the booking,
-// so it is never "handled" from here -- and its re-detection after a
-// close-out only happens in the narrow race with the resolve itself, where
-// reopening is the safe side.
-func (s *DepositReorgStore) anomalyHandledInLedger(ctx context.Context, kind, journalUID string) (bool, error) {
-	if kind != core.ReorgKindDeepReorg || journalUID == "" {
-		return false, nil
-	}
-	journalID, err := uidToPG(journalUID)
-	if err != nil {
-		if errors.Is(err, core.ErrNotFound) {
-			return false, nil // not a journal uid: nothing reversed it
-		}
-		return false, fmt.Errorf("journal uid: %w", err)
-	}
-	reversed, err := s.q.JournalFullyReversed(ctx, journalID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return false, fmt.Errorf("journal reversal status: %w", err)
-	}
-	return reversed, nil
 }
 
 // HasOpenReorg reports whether (bookingUID, kind) has an unresolved anomaly
@@ -160,17 +141,33 @@ func (s *DepositReorgStore) ListOpenReorgs(ctx context.Context, limit int32) ([]
 			StateChangedAt: row.StateChangedAt,
 			ResolvedAt:     row.ResolvedAt,
 			Resolution:     row.Resolution,
+			Disposition:    core.ReorgDisposition(row.Disposition),
 		}
 	}
 	return out, nil
 }
 
-// RecordReorgObservation records what one recheck of an open anomaly
-// concluded: whether its transaction is on the canonical chain. Only a flip
-// is written (tx_included, a new state_version, state_changed_at); the same
-// conclusion again is a no-op, so a recheck tick that saw nothing new never
-// invalidates an operator's close-out (review-deposit R-1). With no open
-// row it does nothing -- resolved episodes are history.
+// RecordReorgObservation records what one recheck concluded about an
+// anomaly's transaction: whether it is on the canonical chain.
+//
+//   - Open row: only a flip is written (tx_included, a new state_version,
+//     state_changed_at); the same conclusion again is a no-op, so a recheck
+//     tick that saw nothing new never invalidates an operator's close-out
+//     (review-deposit R-1).
+//   - No open row, resolved episode(s): the latest resolved row's
+//     tx_included is the conclusion its close-out was decided on (frozen,
+//     migration 038). An observation that contradicts it opens a new
+//     episode at the observed conclusion -- the tx came back after a
+//     close-out decided on "gone", or left again after one decided on
+//     "back" (I-63). The same conclusion again opens nothing.
+//   - No row at all: nothing. An anomaly is first opened by a detection
+//     (RecordReorg), never by an observation, so offering every in-window
+//     "still on chain" observation here costs one indexed probe and records
+//     nothing for a booking that never had an anomaly.
+//
+// Two statements for the same reason as RecordReorg: the flip UPDATE waits
+// out a concurrent close-out, and the reopen INSERT runs in a snapshot that
+// sees it.
 func (s *DepositReorgStore) RecordReorgObservation(ctx context.Context, kind, bookingUID string, txIncluded bool) error {
 	if kind != core.ReorgKindDeepReorg && kind != core.ReorgKindShallowReorgFailed {
 		return fmt.Errorf("postgres: record reorg observation: unknown kind %q: %w", kind, core.ErrInvalidInput)
@@ -179,17 +176,31 @@ func (s *DepositReorgStore) RecordReorgObservation(ctx context.Context, kind, bo
 	if err != nil {
 		return fmt.Errorf("postgres: record reorg observation: %w", err)
 	}
-	if _, err := s.q.RecordDepositReorgObservation(ctx, sqlcgen.RecordDepositReorgObservationParams{
+	flipped, err := s.q.RecordDepositReorgObservation(ctx, sqlcgen.RecordDepositReorgObservationParams{
+		TxIncluded: txIncluded,
+		BookingUid: bookingID,
+		Kind:       kind,
+	})
+	if err != nil {
+		return fmt.Errorf("postgres: record reorg observation: %w", err)
+	}
+	if flipped > 0 {
+		return nil
+	}
+	if _, err := s.q.ReopenDepositReorg(ctx, sqlcgen.ReopenDepositReorgParams{
+		Uid:        newUID(),
 		TxIncluded: txIncluded,
 		BookingUid: bookingID,
 		Kind:       kind,
 	}); err != nil {
-		return fmt.Errorf("postgres: record reorg observation: %w", err)
+		return fmt.Errorf("postgres: record reorg observation: reopen: %w", err)
 	}
 	return nil
 }
 
-// ResolveReorg closes out (bookingUID, kind) with an operator's note.
+// ResolveReorg closes out (bookingUID, kind) with what was done about it:
+// disposition (machine-readable, required) and resolution (the operator's
+// note).
 //
 // seenStateVersion is the StateVersion of the row the operator decided on
 // (from ListOpenReorgs). It changes only when the recheck records the
@@ -201,21 +212,39 @@ func (s *DepositReorgStore) RecordReorgObservation(ctx context.Context, kind, bo
 // copied from an older episode never closes a newer one. A non-positive
 // seenStateVersion is core.ErrInvalidInput.
 //
+// The closed row keeps the TxIncluded it was decided on (frozen, migration
+// 038); a later observation reopens the anomaly only if it contradicts that
+// (RecordReorgObservation). disposition must be valid for kind
+// (core.ReorgDisposition.ValidFor), else core.ErrInvalidInput; there is no
+// default. core.ReorgDispositionReversed additionally requires a reversal
+// journal of the anomaly's JournalUID to exist (core.ErrInvalidInput
+// otherwise): "reversed" is a claim about the ledger, so the ledger is
+// asked. The disposition never affects reopening.
+//
 // Returns core.ErrNotFound when there was no open row to close, so a caller
 // cannot mistake "already resolved / never existed" for a successful
 // close-out.
-func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, resolution string, seenStateVersion int64) error {
+func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID string, disposition core.ReorgDisposition, resolution string, seenStateVersion int64) error {
 	if seenStateVersion <= 0 {
 		return fmt.Errorf("postgres: resolve reorg: the state_version the decision was made on is required: %w", core.ErrInvalidInput)
+	}
+	if !disposition.ValidFor(kind) {
+		return fmt.Errorf("postgres: resolve reorg: disposition %q is not valid for kind %q: %w", disposition, kind, core.ErrInvalidInput)
 	}
 	bookingID, err := uidToPG(bookingUID)
 	if err != nil {
 		return fmt.Errorf("postgres: resolve reorg: %w", err)
 	}
+	if disposition == core.ReorgDispositionReversed {
+		if err := s.requireReversal(ctx, kind, bookingUID, bookingID); err != nil {
+			return fmt.Errorf("postgres: resolve reorg: %w", err)
+		}
+	}
 	affected, err := s.q.ResolveDepositReorg(ctx, sqlcgen.ResolveDepositReorgParams{
 		BookingUid:       bookingID,
 		Kind:             kind,
 		Resolution:       resolution,
+		Disposition:      string(disposition),
 		SeenStateVersion: seenStateVersion,
 	})
 	if err != nil {
@@ -238,4 +267,39 @@ func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, 
 		"postgres: resolve reorg: %s anomaly for booking %s is at state_version %d (tx_included=%t since %s), not the %d this close-out was decided on; re-list and decide again: %w",
 		kind, bookingUID, open.StateVersion, open.TxIncluded, open.StateChangedAt.UTC().Format(time.RFC3339Nano), seenStateVersion, core.ErrConflict,
 	)
+}
+
+// requireReversal checks that the open anomaly's journal has at least one
+// reversal journal. Journals are append-only and a reversal cannot be
+// withdrawn, so checking before the close-out's UPDATE leaves no window in
+// which the claim becomes false.
+func (s *DepositReorgStore) requireReversal(ctx context.Context, kind, bookingUID string, bookingID pgtype.UUID) error {
+	open, err := s.q.GetOpenDepositReorg(ctx, sqlcgen.GetOpenDepositReorgParams{
+		BookingUid: bookingID,
+		Kind:       kind,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("no open %s anomaly for booking %s: %w", kind, bookingUID, core.ErrNotFound)
+		}
+		return err
+	}
+	if open.JournalUid == "" {
+		return fmt.Errorf("disposition %q: the anomaly names no journal to have been reversed: %w", core.ReorgDispositionReversed, core.ErrInvalidInput)
+	}
+	journalID, err := uidToPG(open.JournalUid)
+	if err != nil {
+		if errors.Is(err, core.ErrNotFound) {
+			return fmt.Errorf("disposition %q: the anomaly's journal_uid %q is not a journal uid: %w", core.ReorgDispositionReversed, open.JournalUid, core.ErrInvalidInput)
+		}
+		return fmt.Errorf("journal uid: %w", err)
+	}
+	reversed, err := s.q.JournalHasReversal(ctx, journalID)
+	if err != nil {
+		return fmt.Errorf("journal reversal status: %w", err)
+	}
+	if !reversed {
+		return fmt.Errorf("disposition %q: journal %s has no reversal journal; post it first (RUNBOOK §12) or close out with another disposition: %w", core.ReorgDispositionReversed, open.JournalUid, core.ErrInvalidInput)
+	}
+	return nil
 }

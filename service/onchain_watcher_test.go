@@ -432,19 +432,104 @@ func TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow(t *testing.T) {
 	assert.False(t, stillOpen[0].TxIncluded)
 
 	// Only an operator takes it off the queue.
-	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed manually per RUNBOOK §12", open[0].StateVersion))
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, core.ReorgDispositionAcceptedLoss, "written off per RUNBOOK §12", open[0].StateVersion))
 	afterResolve, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, afterResolve)
 
 	// A recheck after resolution must not silently reopen it: the booking is
 	// outside the window and the row is closed, so nothing observes it again.
-	// (A detection that DOES arrive after a close-out opens a new episode
-	// unless the credit is fully reversed -- postgres/deposit_reorg_reopen_test.go.)
+	// (An observation that DOES arrive after a close-out reopens it only if it
+	// contradicts the conclusion the close-out was decided on --
+	// TestOnchain_ReorgRecheck_CloseOutReopensOnlyWhenContradicted.)
 	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
 	afterRecheck, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, afterRecheck, "reopening a closed-out anomaly is an operator decision, not a tick's")
+}
+
+// TestOnchain_ReorgRecheck_CloseOutReopensOnlyWhenContradicted pins
+// review-deposit R-3 through service.Onchain's real recheck. A deep reorg is
+// closed out while its tx is off chain and the booking is still inside the
+// recheck window, so every tick re-detects it:
+//
+//   - while the tx stays off chain, nothing reopens, whatever the close-out
+//     did about the credit (accepted loss here; a partial reversal or none
+//     reopened on every tick before migration 038, only a full reversal
+//     stayed closed);
+//   - when the tx comes back, that contradicts the close-out and the
+//     anomaly reopens at tx_included = true (a reversed credit on a real
+//     deposit is owed to the holder -- before, nothing observed this at all);
+//   - closed out again on "back", and the tx leaves again: reopens at false.
+//
+// Falsification: drop the in-window recordReorgObservation(..., true) in
+// recheckOneConfirmedDeposit (the "comes back" reopen never happens), or let
+// RecordReorg open a row whenever none is open (reopens every tick).
+func TestOnchain_ReorgRecheck_CloseOutReopensOnlyWhenContradicted(t *testing.T) {
+	const (
+		chainID = int64(1)
+		token   = "0xusdttoken"
+		txHash  = "0xr3svc"
+	)
+	chains := chainSetWithToken(chainID, token, "USDT-r3", 1)
+	h := setupOnchain(t, chains, []string{"USDT-r3"}, service.WithReorgRecheckWindow(50))
+	ctx := context.Background()
+
+	da, err := h.svc.EnsureDepositAddress(ctx, 8701)
+	require.NoError(t, err)
+	h.reader.setLatestBlock(chainID, 1000)
+	booking, err := h.svc.IngestDeposit(ctx, core.DepositSighting{
+		ChainID: chainID, TxHash: txHash, TxLogSeq: 0, Token: token,
+		From: "0xsender", To: da.Address, Amount: decimal.RequireFromString("100"),
+		Confirmations: 5, BlockNumber: 990,
+	})
+	require.NoError(t, err)
+	require.Equal(t, core.Status("confirmed"), booking.Status)
+
+	listOpen := func() []core.DepositReorg {
+		t.Helper()
+		open, err := h.reorgs.ListOpenReorgs(ctx, 10)
+		require.NoError(t, err)
+		return open
+	}
+
+	// Gone (inside the window): the first episode opens.
+	h.reader.setIncluded(chainID, txHash, false)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	open := listOpen()
+	require.Len(t, open, 1)
+	require.False(t, open[0].TxIncluded)
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, core.ReorgDispositionAcceptedLoss, "holder already withdrew; written off", open[0].StateVersion))
+
+	// Still gone, still inside the window: nothing reopens.
+	for range 3 {
+		require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	}
+	require.Empty(t, listOpen(), "the tx is still off chain, exactly as when it was closed out: nothing to reopen")
+
+	// Back on chain: contradicts the close-out.
+	h.reader.setIncluded(chainID, txHash, true)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	open = listOpen()
+	require.Len(t, open, 1, "the tx came back after a close-out decided on 'gone'")
+	require.True(t, open[0].TxIncluded)
+	assert.Equal(t, booking.JournalUID, open[0].JournalUID)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	require.Len(t, listOpen(), 1, "the same conclusion again is not another episode")
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, core.ReorgDispositionFalsePositive, "tx back on chain, credit stands", open[0].StateVersion))
+
+	// Still back: nothing reopens. Gone again: reopens.
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	require.Empty(t, listOpen())
+	h.reader.setIncluded(chainID, txHash, false)
+	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
+	open = listOpen()
+	require.Len(t, open, 1, "the tx left again after a close-out decided on 'back'")
+	assert.False(t, open[0].TxIncluded)
+
+	var episodes int
+	require.NoError(t, h.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_reorgs WHERE booking_uid = $1::uuid`, booking.UID).Scan(&episodes))
+	assert.Equal(t, 3, episodes, "three episodes: gone, back, gone -- one per contradiction, none per tick")
 }
 
 // TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips drives
@@ -494,7 +579,7 @@ func TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips(t *testi
 	back := openRow()
 	require.True(t, back.TxIncluded)
 	require.NotEqual(t, offChain.StateVersion, back.StateVersion)
-	err = h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed", offChain.StateVersion)
+	err = h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, core.ReorgDispositionAcceptedLoss, "written off", offChain.StateVersion)
 	require.ErrorIs(t, err, core.ErrConflict, "decided on 'off chain', but the tx has come back since")
 
 	// Same conclusion again: nothing moves.
@@ -508,12 +593,12 @@ func TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips(t *testi
 	gone := openRow()
 	require.False(t, gone.TxIncluded)
 	require.NotEqual(t, back.StateVersion, gone.StateVersion)
-	err = h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "false alarm: tx back on chain", back.StateVersion)
+	err = h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, core.ReorgDispositionFalsePositive, "false alarm: tx back on chain", back.StateVersion)
 	require.ErrorIs(t, err, core.ErrConflict)
 	gone2 := openRow()
 	assert.Equal(t, gone.UID, gone2.UID, "a refused close-out leaves the same row open")
 
-	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed per RUNBOOK §12", gone.StateVersion))
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, core.ReorgDispositionAcceptedLoss, "written off", gone.StateVersion))
 	open, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, open)

@@ -187,6 +187,7 @@ type DepositReorg struct {
 	TxIncluded     bool        `json:"tx_included"`
 	StateVersion   int64       `json:"state_version"`
 	StateChangedAt time.Time   `json:"state_changed_at"`
+	Disposition    string      `json:"disposition"`
 }
 
 type EntryAttestation struct {

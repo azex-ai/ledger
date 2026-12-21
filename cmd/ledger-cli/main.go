@@ -51,7 +51,7 @@
 //	ledger-cli dead-letters show --uid <uid>
 //	ledger-cli pending blocked --older-than 24h
 //	ledger-cli reorgs list
-//	ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg --state-version <n from list> --note "reversed per RUNBOOK 12"
+//	ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg --state-version <n from list> --disposition reversed --note "reversed per RUNBOOK 12"
 package main
 
 import (
@@ -609,7 +609,15 @@ to replay one after fixing its cause (needs the chain config, so not this tool):
 func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 	const usage = `usage:
   ledger-cli reorgs list [--limit N]
-  ledger-cli reorgs resolve --booking-uid <uid> --kind <deep_reorg|shallow_reorg_failed> --state-version <N from list> --note "<what you did>"`
+  ledger-cli reorgs resolve --booking-uid <uid> --kind <deep_reorg|shallow_reorg_failed> --state-version <N from list> --disposition <D> --note "<what you did>"
+
+dispositions (required, no default):
+  deep_reorg:            reversed (a reversal journal exists) | accepted_loss | false_positive
+  shallow_reorg_failed:  credited | false_positive
+
+A closed-out anomaly reopens only if the recheck later observes the opposite
+of the tx_included it was closed on (tx came back / left again); the
+disposition never affects that (I-63)`
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -632,6 +640,7 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 		kind := fs.String("kind", "", "deep_reorg | shallow_reorg_failed")
 		note := fs.String("note", "", "what was done about it -- recorded on the row, required")
 		stateVersion := fs.Int64("state-version", 0, "the row's state_version from `reorgs list` -- the on-chain/off-chain conclusion this decision is based on, required")
+		disposition := fs.String("disposition", "", "what was done, required: reversed | accepted_loss | false_positive (deep_reorg); credited | false_positive (shallow_reorg_failed)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -656,10 +665,21 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 			// that see the same thing do not move it.
 			return errors.New("--state-version is required: copy state_version from `reorgs list` for the row you decided on")
 		}
-		if err := store.ResolveReorg(ctx, *kind, *bookingUID, *note, *stateVersion); err != nil {
+		if !core.ReorgDisposition(*disposition).ValidFor(*kind) {
+			// No default on purpose: "what happened to the money" is the one
+			// thing an audit of a reorg has to be able to count, and a
+			// default would record a decision nobody made (migration 038).
+			if *kind == core.ReorgKindDeepReorg {
+				return fmt.Errorf("--disposition is required for deep_reorg: %q, %q or %q (got %q)",
+					core.ReorgDispositionReversed, core.ReorgDispositionAcceptedLoss, core.ReorgDispositionFalsePositive, *disposition)
+			}
+			return fmt.Errorf("--disposition is required for shallow_reorg_failed: %q or %q (got %q)",
+				core.ReorgDispositionCredited, core.ReorgDispositionFalsePositive, *disposition)
+		}
+		if err := store.ResolveReorg(ctx, *kind, *bookingUID, core.ReorgDisposition(*disposition), *note, *stateVersion); err != nil {
 			return err
 		}
-		return jsonOut(map[string]any{"resolved": true, "booking_uid": *bookingUID, "kind": *kind, "resolution": *note})
+		return jsonOut(map[string]any{"resolved": true, "booking_uid": *bookingUID, "kind": *kind, "disposition": *disposition, "resolution": *note})
 	default:
 		return fmt.Errorf("unknown reorgs subcommand %q\n\n%s", args[0], usage)
 	}
