@@ -47,6 +47,40 @@ snapshot can predate an already committed reservation or account freeze,
 even after the lock wait. The ledger returns `core.ErrInvalidInput` before
 such a write. Read-only transactions can keep their previous isolation.
 
+### Reserver.Settle, Reserver.SettlePartial, Reserver.FinalizeSettlement and Reserver.Release
+
+Run time only; no signature changed. Before taking the reservation's row lock,
+each now takes the idempotency lock on its key, then the balance locks on the
+reservation's `(holder, currency)` and `(SystemAccountHolder(holder),
+currency)` pairs, and holds them to commit (I-4, I-49). What a host must do:
+
+- Run them in a `READ COMMITTED` transaction, like every other balance-locking
+  write (see `Service.RunInTxWithOptions` above). Under `REPEATABLE READ` or
+  `SERIALIZABLE` they now return `core.ErrInvalidInput`.
+- In a composed transaction that already holds balance locks on other pairs
+  before it calls one of these, take the whole set first with
+  `LockForTemplates` (`Capture` and `Exchange` already do). Otherwise the
+  transaction can deadlock with a concurrent deposit; PostgreSQL resolves that
+  as `core.ErrTransient`, so replay it with unchanged keys.
+- A gated `Reserve` (`RequireVerifiedBalance`) for the same holder and currency
+  now waits for an open settling transaction to commit or roll back. A
+  long-running `RunInTx` callback around `Settle` delays withdrawals by the
+  same amount.
+
+`RunInTx{ Settle; charge }` on the reservation's own pairs, as
+`examples/billing` composes it, needs no change.
+
+### LedgerStore.PostJournal and ReserverStore.Reserve (duplicate key after the locked recheck)
+
+The `InsertJournal` and `InsertReservation` queries now use `ON CONFLICT
+(idempotency_key) DO NOTHING`. A writer that bypasses the idempotency lock can
+still commit the same key after the store's locked recheck. The store then
+re-reads the row and resolves the call: the same payload returns the original
+record, and a different payload returns `core.ErrConflict`. Before this
+change, these calls failed with `25P02`, the error PostgreSQL returns after a
+transaction has aborted. Callers that matched that error's text must match
+`core.ErrConflict` instead.
+
 ### GetSnapshotBalance and GetBalanceTrends
 
 Use the UTC business date. Point-in-time reads include unchanged positions

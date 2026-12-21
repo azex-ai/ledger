@@ -1293,14 +1293,25 @@ func (s *LedgerStore) postJournalWithQueries(ctx context.Context, q *sqlcgen.Que
 		AuthKeyID:      auth.keyID,
 		AuthStatus:     string(auth.status),
 	})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
+		// ON CONFLICT (idempotency_key) DO NOTHING fired: a writer that
+		// bypassed the idempotency advisory lock committed this key after the
+		// locked recheck above. The transaction is still usable (no 23505 was
+		// raised), so resolve the key exactly as the recheck would have.
 		existing, lookupErr := q.GetJournalByIdempotencyKey(ctx, input.IdempotencyKey)
 		if lookupErr == nil {
 			return s.ensureJournalMatchesInput(ctx, q, existing, input)
 		}
-		if !errors.Is(lookupErr, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("postgres: post journal: insert journal: %w (idempotency recheck: %v)", normalizeStoreError(err), lookupErr)
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			// Defensive: under READ COMMITTED (which acquireBalanceLocks
+			// enforces above) a statement issued after the conflicting
+			// commit sees it. If it ever does not, the key is taken and the
+			// payload cannot be compared.
+			return nil, fmt.Errorf("postgres: post journal: idempotency key %q was committed concurrently and is not visible to this transaction: %w", input.IdempotencyKey, core.ErrDuplicateJournal)
 		}
+		return nil, fmt.Errorf("postgres: post journal: idempotency recheck after insert conflict: %w", lookupErr)
+	}
+	if err != nil {
 		return nil, wrapStoreError("postgres: post journal: insert journal", err)
 	}
 

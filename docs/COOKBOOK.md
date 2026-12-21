@@ -319,7 +319,11 @@ for metered consumption (an AI generation run, an API call quota, etc.).
 `GetBalanceBreakdown.available` is the available-classification book balance
 minus remaining active/settling holds. `Reserve` checks availability under the
 per-holder/currency lock. `Settle` only updates the reservation and releases its
-unused remainder: **Settle alone does not debit a wallet**. Use the Go-only
+unused remainder: **Settle alone does not debit a wallet**. `Settle` takes the
+same per-holder/currency locks (plus the system counterpart's) before it checks
+expiry and keeps them to commit, so a host that composes `RunInTx{ Settle;
+charge }` itself, as `examples/billing` does, is safe when the charge touches
+only that holder/currency and its system counterpart. Use the Go-only
 `svc.Capture` facade to atomically settle and post the charge. There is no Capture
 REST endpoint or React client method; a host handler supplies authorization and
 resolves its submitted job's reservation.
@@ -562,7 +566,10 @@ if err != nil { return err }
 
 This fragment demonstrates rounding and atomic posting. For spendable user
 funds, compose the USDC Reserve/Settle with this batch in one `RunInTx`, as
-Recipe 1 does, and retain the operation keys across retries.
+Recipe 1 does, and retain the operation keys across retries. The batch touches
+a second currency, so call `tx.LockForTemplates` over both legs plus the
+Reserve and Settle keys first (`svc.Exchange` does exactly this): `Settle`
+locks only the reservation's own pairs.
 
 Any residue between the "ideal" rate-implied amount and what the two journals
 actually post is the platform's, by construction: `settlement` absorbs the

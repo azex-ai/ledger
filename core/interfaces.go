@@ -168,6 +168,19 @@ type Reserver interface {
 	// portion included -- reappear as spendable in GetBalanceBreakdown, with
 	// nothing anywhere recording that a settlement happened. See
 	// examples/billing for the composed shape.
+	//
+	// Locking (I-4, I-49): before taking the reservation's row lock, Settle
+	// -- like SettlePartial, FinalizeSettlement and Release -- takes the
+	// idempotency lock on input.IdempotencyKey and the balance locks on the
+	// reservation's (holder, currency) and (SystemAccountHolder(holder),
+	// currency) pairs, held until the transaction ends. That is the
+	// repository's canonical order, and it keeps a verified-balance-gated
+	// Reserve from re-locking the settled money while the charge is still
+	// uncommitted, even when the reservation expires in between. A charge
+	// that touches only those two pairs (every preset charge template) can
+	// therefore follow Settle directly; a transaction that will also touch
+	// other pairs must call LockForTemplates over the whole set first.
+	// Locking requires a READ COMMITTED transaction.
 	Settle(ctx context.Context, input SettleInput) error
 	// Release cancels an active reservation, freeing its entire reserved
 	// amount without any accounting effect. It is a no-op on the ledger
