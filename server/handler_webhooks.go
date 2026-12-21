@@ -43,7 +43,14 @@ type WebhookNonceRecorder interface {
 // ledger.Service exposes a ready-made one -- svc.WebhookNonceRecorder() -- and
 // leaving it nil now produces a one-time warning on the first callback that
 // takes the unprotected path (see handleWebhookCallback).
-func (s *Server) SetWebhookNonceRecorder(r WebhookNonceRecorder) { s.webhookNonces = r }
+//
+// Call it BEFORE the Server starts serving. Calling it later is free of data
+// races (the recorder is held atomically), but every callback that arrives
+// before it is installed is accepted with replay protection OFF, and the
+// one-time warning above has by then already fired for that window and will
+// not repeat. There is no legitimate reason to install it late: wire it in
+// the same composition step that builds the Server.
+func (s *Server) SetWebhookNonceRecorder(r WebhookNonceRecorder) { s.webhookNonces.Store(r) }
 
 func (s *Server) handleWebhookCallback(w http.ResponseWriter, r *http.Request) {
 	channelName := chi.URLParam(r, "channel")
@@ -76,20 +83,23 @@ func (s *Server) handleWebhookCallback(w http.ResponseWriter, r *http.Request) {
 	// and absent from every path a consumer actually walks, which is the shape
 	// this audit round found four times (working-agreements §3).
 	//
-	// Warned here rather than in newServer because the recorder is late-bound:
-	// SetWebhookNonceRecorder may legitimately be called after the Server is
-	// constructed. sync.Once because the condition cannot change once the
-	// first callback has arrived, so per-request logging would only bury it.
-	if s.webhookNonces == nil {
+	// Warned here rather than in newServer because the recorder is installed
+	// by a setter after the Server is constructed (but, per
+	// SetWebhookNonceRecorder's doc, before it serves). sync.Once because a
+	// correctly wired Server never reaches this, so per-request logging would
+	// only bury it. Loaded once: the nil check and the call below must see
+	// the same recorder.
+	nonces := s.webhookNonces.Load()
+	if nonces == nil {
 		s.webhookNonceWarnOnce.Do(func() {
 			slog.Warn("server: inbound webhook replay cache is NOT configured — a callback replayed inside the signature's ±5 minute window " +
 				"passes signature verification and reaches ingestion; whether it double-books depends solely on downstream idempotency. " +
 				"Wire it with srv.SetWebhookNonceRecorder(svc.WebhookNonceRecorder())")
 		})
 	}
-	if s.webhookNonces != nil {
+	if nonces != nil {
 		sum := sha256.Sum256([]byte(channelName + "\x00" + r.Header.Get("X-Timestamp") + "\x00" + r.Header.Get("X-Signature") + "\x00" + string(body)))
-		fresh, err := s.webhookNonces.TryRecordNonce(r.Context(), hex.EncodeToString(sum[:]))
+		fresh, err := nonces.TryRecordNonce(r.Context(), hex.EncodeToString(sum[:]))
 		if err != nil {
 			httpx.Error(w, err)
 			return
@@ -197,7 +207,8 @@ func (s *Server) handleWebhookCallback(w http.ResponseWriter, r *http.Request) {
 // (pull path): both normalize into a core.DepositSighting and hand off to
 // the same IngestDeposit orchestration (design doc §3).
 func (s *Server) handleDepositSighting(w http.ResponseWriter, r *http.Request, sp sightingParser, body []byte) {
-	if s.depositIngester == nil {
+	ingester := s.depositIngester.Load()
+	if ingester == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
@@ -206,7 +217,7 @@ func (s *Server) handleDepositSighting(w http.ResponseWriter, r *http.Request, s
 		httpx.Error(w, httpx.ErrBadRequest("invalid callback"))
 		return
 	}
-	booking, err := s.depositIngester.IngestDeposit(r.Context(), *sighting)
+	booking, err := ingester.IngestDeposit(r.Context(), *sighting)
 	if err != nil {
 		httpx.Error(w, err)
 		return

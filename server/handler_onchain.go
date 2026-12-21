@@ -41,7 +41,7 @@ type DepositAddressProvider interface {
 // SetDepositAddressProvider installs the crypto-deposit address issuance
 // service. Pass nil (the default) to leave POST/GET
 // /holders/{holder}/deposit-address answering bizcode.FeatureNotEnabled.
-func (s *Server) SetDepositAddressProvider(p DepositAddressProvider) { s.depositAddresses = p }
+func (s *Server) SetDepositAddressProvider(p DepositAddressProvider) { s.depositAddresses.Store(p) }
 
 // DepositIngester is the sighting-ingestion half of the crypto-deposit
 // orchestration (design doc §3): both the chains/evm watcher (pull, out of
@@ -55,7 +55,7 @@ type DepositIngester interface {
 // SetDepositIngester installs the crypto-deposit sighting-ingestion service.
 // Pass nil (the default) to leave the onchain webhook channel answering
 // bizcode.FeatureNotEnabled instead of ingesting sightings.
-func (s *Server) SetDepositIngester(i DepositIngester) { s.depositIngester = i }
+func (s *Server) SetDepositIngester(i DepositIngester) { s.depositIngester.Store(i) }
 
 // sightingParser is implemented by channel adapters that can normalize their
 // webhook payload directly into a core.DepositSighting (channel/onchain's
@@ -99,12 +99,13 @@ func (s *Server) handleEnsureDepositAddress(w http.ResponseWriter, r *http.Reque
 		httpx.Error(w, httpx.ErrBadRequest("invalid holder ID"))
 		return
 	}
-	if s.depositAddresses == nil {
+	addresses := s.depositAddresses.Load()
+	if addresses == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
 
-	addr, err := s.depositAddresses.EnsureDepositAddress(r.Context(), holder)
+	addr, err := addresses.EnsureDepositAddress(r.Context(), holder)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -120,12 +121,13 @@ func (s *Server) handleGetDepositAddress(w http.ResponseWriter, r *http.Request)
 		httpx.Error(w, httpx.ErrBadRequest("invalid holder ID"))
 		return
 	}
-	if s.depositAddresses == nil {
+	addresses := s.depositAddresses.Load()
+	if addresses == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
 
-	addr, err := s.depositAddresses.GetDepositAddress(r.Context(), holder)
+	addr, err := addresses.GetDepositAddress(r.Context(), holder)
 	if err != nil {
 		httpx.Error(w, err)
 		return
