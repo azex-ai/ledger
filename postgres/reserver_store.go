@@ -887,7 +887,7 @@ func (s *ReserverStore) settleWithQueries(ctx context.Context, qtx *sqlcgen.Quer
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("postgres: settle: reservation %q: %w", reservationUID, core.ErrNotFound)
 		}
-		return fmt.Errorf("postgres: settle: get reservation: %w", err)
+		return fmt.Errorf("postgres: settle: get reservation: %w", normalizeStoreError(err))
 	}
 	reservationID := res.ID
 
@@ -1021,7 +1021,7 @@ func (s *ReserverStore) settlePartialWithQueries(ctx context.Context, qtx *sqlcg
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("postgres: settle partial: reservation %q: %w", reservationUID, core.ErrNotFound)
 		}
-		return fmt.Errorf("postgres: settle partial: get reservation: %w", err)
+		return fmt.Errorf("postgres: settle partial: get reservation: %w", normalizeStoreError(err))
 	}
 	reservationID := res.ID
 
@@ -1187,7 +1187,7 @@ func (s *ReserverStore) finalizeSettlementWithQueries(ctx context.Context, qtx *
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("postgres: finalize settlement: reservation %q: %w", reservationUID, core.ErrNotFound)
 		}
-		return fmt.Errorf("postgres: finalize settlement: get reservation: %w", err)
+		return fmt.Errorf("postgres: finalize settlement: get reservation: %w", normalizeStoreError(err))
 	}
 	reservationID := res.ID
 
@@ -1317,7 +1317,7 @@ func (s *ReserverStore) releaseWithQueries(ctx context.Context, qtx *sqlcgen.Que
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("postgres: release: reservation %q: %w", reservationUID, core.ErrNotFound)
 		}
-		return fmt.Errorf("postgres: release: get reservation: %w", err)
+		return fmt.Errorf("postgres: release: get reservation: %w", normalizeStoreError(err))
 	}
 	reservationID := res.ID
 
