@@ -47,6 +47,30 @@ snapshot can predate an already committed reservation or account freeze,
 even after the lock wait. The ledger returns `core.ErrInvalidInput` before
 such a write. Read-only transactions can keep their previous isolation.
 
+### Service.RunInTx, Service.RunInTxWithOptions and every pool-mode store write (isolation no longer inherited)
+
+Run time only; no signature changed. Transactions the library opens itself
+now name `READ COMMITTED` instead of inheriting the session's
+`default_transaction_isolation`. This covers `RunInTx`, `RunInTxWithOptions`
+with an empty `IsoLevel`, and every store method that opens its own
+transaction in pool mode: `PostJournal`, `ExecuteTemplate(Batch)`,
+`ReverseJournal(Fraction)`, `Reserve`, `Settle`, `SettlePartial`,
+`FinalizeSettlement`, `Release`, `Booker.Transition`, period close, account
+policy, attestation and the other writers. Snapshot reads that already
+requested `REPEATABLE READ` keep it.
+
+What a host must do:
+
+- Nothing, if the server runs the PostgreSQL default (`READ COMMITTED`).
+- If a deployment sets `default_transaction_isolation` to `REPEATABLE READ` or
+  `SERIALIZABLE` (server, database or role), library writes now succeed where
+  they used to return `core.ErrInvalidInput`. The most visible effect is
+  `service.ExpirationService`: under that setting it used to log one `Error`
+  per reservation and never release an expired hold. It now releases them.
+- A host that relied on the session default to run its own writes inside
+  `RunInTx` at a stricter level must now ask for that level with
+  `RunInTxWithOptions`. Balance-locking writes still refuse it.
+
 ### Reserver.Settle, Reserver.SettlePartial, Reserver.FinalizeSettlement and Reserver.Release
 
 Run time only; no signature changed. Before taking the reservation's row lock,

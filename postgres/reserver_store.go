@@ -261,7 +261,7 @@ func (s *ReserverStore) Reserve(ctx context.Context, input core.ReserveInput) (*
 	}
 
 	// Pool mode: own the transaction lifecycle.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return nil, fmt.Errorf("postgres: reserve: begin tx: %w", err)
@@ -848,7 +848,7 @@ func (s *ReserverStore) Settle(ctx context.Context, input core.SettleInput) erro
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: settle: begin tx: %w", err)
@@ -983,7 +983,7 @@ func (s *ReserverStore) SettlePartial(ctx context.Context, input core.SettlePart
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: settle partial: begin tx: %w", err)
@@ -1153,7 +1153,7 @@ func (s *ReserverStore) FinalizeSettlement(ctx context.Context, input core.Final
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: finalize settlement: begin tx: %w", err)
@@ -1282,7 +1282,7 @@ func (s *ReserverStore) Release(ctx context.Context, input core.ReleaseInput) er
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: release: begin tx: %w", err)

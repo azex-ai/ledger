@@ -146,7 +146,7 @@ func (s *AttestationStore) InsertAttestation(ctx context.Context, input core.Att
 		verdictStrings[i] = string(v)
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return core.Attestation{}, fmt.Errorf("postgres: insert attestation: begin tx: %w", err)
 	}

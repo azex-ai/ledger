@@ -222,7 +222,7 @@ func (s *BookingStore) Transition(ctx context.Context, input core.TransitionInpu
 	}
 
 	// Pool mode: own the transaction lifecycle.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return nil, fmt.Errorf("postgres: transition: begin: %w", err)

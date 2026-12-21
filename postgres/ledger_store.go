@@ -452,7 +452,7 @@ func (s *LedgerStore) PostAuthorized(ctx context.Context, authorized core.Author
 
 	// Pool mode: own the transaction lifecycle. No Attestor call happens
 	// here either -- authorized already carries whatever Authorize decided.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: post authorized: begin tx: %w", err)
 	}
@@ -535,7 +535,7 @@ func (s *LedgerStore) PostJournal(ctx context.Context, input core.JournalInput) 
 		return nil, err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		err = fmt.Errorf("postgres: post journal: begin tx: %w", err)
@@ -650,7 +650,7 @@ func (s *LedgerStore) ExecuteTemplateBatch(ctx context.Context, requests []core.
 
 	// Own the transaction lifecycle. No Attestor call happens from here on --
 	// every auths[i] was already decided above.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: execute template batch: begin tx: %w", err)
 	}
@@ -849,7 +849,7 @@ func (s *LedgerStore) ReverseJournal(ctx context.Context, journalUID string, rea
 		preAuth = &authorized
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: reverse journal: begin tx: %w", err)
 	}
