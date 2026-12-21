@@ -3,8 +3,18 @@
 -- the caller did not sign this posting. auth_status (migration 051, design
 -- doc §7.5) always records WHY: 'signed' / 'unsigned_no_attestor' /
 -- 'unsigned_tx_mode' -- see core.AuthStatus.
+--
+-- ON CONFLICT (idempotency_key) DO NOTHING: a duplicate key returns no row
+-- (pgx.ErrNoRows) instead of raising 23505. The caller holds the key's
+-- idempotency advisory lock and has already rechecked under it, so a
+-- duplicate here means a writer that bypassed the lock committed the key
+-- after that recheck. Raising would abort the transaction and make the
+-- replay lookup that must follow fail with 25P02; returning no row keeps the
+-- transaction usable so postJournalWithQueries can re-read the row and
+-- resolve it as a replay (same payload) or ErrConflict (different payload).
 INSERT INTO journals (journal_type_id, idempotency_key, total_debit, total_credit, metadata, actor_id, source, reversal_of, event_id, effective_at, uid, auth_digest, auth_signature, auth_key_id, auth_status)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING *;
 
 -- name: InsertJournalEntry :one
@@ -148,26 +158,41 @@ GROUP BY entry_type;
 
 -- name: SumEntriesByAccountClassification :many
 -- Reconcile Check#2 comparison basis: each classification's entries are
--- bounded by that classification's OWN checkpoint watermark
--- (je.id <= cp.last_entry_id), so checkpoint.balance vs this sum is an exact
--- invariant regardless of in-flight rollups. An unbounded sum would flag
--- every account with unmaterialized entries as "drift" — permanent false
--- positives on high-frequency system accounts. Classifications with no
--- checkpoint yet are excluded (their checkpoint balance is implicitly zero
--- over an empty prefix — nothing to compare).
+-- bounded by the watermark of the checkpoint row the CALLER read and is
+-- comparing against (classification_ids[i] pairs with last_entry_ids[i]),
+-- so checkpoint.balance vs this sum is an exact invariant regardless of
+-- in-flight rollups. An unbounded sum would flag every account with
+-- unmaterialized entries as "drift" -- permanent false positives on
+-- high-frequency system accounts. Classifications the caller has no
+-- checkpoint for are not passed and so not summed (their checkpoint balance
+-- is implicitly zero over an empty prefix -- nothing to compare).
+--
+-- The watermark comes in as a parameter, not from a join against
+-- balance_checkpoints (2026-12-21 race audit F4). Joined here, it was
+-- re-read by a second statement: a rollup that advanced the checkpoint
+-- between the caller's checkpoint read and this sum made the sum use the
+-- new watermark against the old balance, and a ledger with nothing wrong in
+-- it was reported as drifting by exactly the not-yet-rolled-up delta.
+-- Bounding by the caller's own row needs no shared snapshot: within a
+-- (holder, currency) pair, entry id order is commit order (I-5's
+-- load-bearing prerequisite), so every entry at or below a watermark that
+-- was ever written to a checkpoint is already committed and visible.
+--
+-- Two single-argument unnest() calls joined WITH ORDINALITY rather than
+-- the multi-argument unnest(a, b): sqlc's catalog does not model the latter
+-- (same note as integrity_attestations.sql).
 SELECT
-  je.classification_id,
+  c.classification_id::bigint AS classification_id,
   je.entry_type,
   COALESCE(SUM(je.amount), 0) as total
-FROM journal_entries je
-JOIN balance_checkpoints cp
-  ON cp.account_holder = je.account_holder
- AND cp.currency_id = je.currency_id
- AND cp.classification_id = je.classification_id
-WHERE je.account_holder = $1
-  AND je.currency_id = $2
-  AND je.id <= cp.last_entry_id
-GROUP BY je.classification_id, je.entry_type;
+FROM unnest(sqlc.arg(classification_ids)::bigint[]) WITH ORDINALITY AS c(classification_id, ord)
+JOIN unnest(sqlc.arg(last_entry_ids)::bigint[]) WITH ORDINALITY AS w(last_entry_id, ord) ON w.ord = c.ord
+JOIN journal_entries je
+  ON je.account_holder = sqlc.arg(account_holder)::bigint
+ AND je.currency_id = sqlc.arg(currency_id)::bigint
+ AND je.classification_id = c.classification_id
+ AND je.id <= w.last_entry_id
+GROUP BY c.classification_id, je.entry_type;
 
 -- name: VerifyJournalBalanced :one
 -- Returns the first currency_id that does not net to zero across the journal's

@@ -32,6 +32,7 @@ import (
 	"maps"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -84,10 +85,16 @@ type Service struct {
 	channelsMu sync.RWMutex
 	channels   map[string]channel.Adapter
 
-	// onchain is nil until EnableOnchain is called -- consumers that never
+	// onchain holds nil until EnableOnchain is called -- consumers that never
 	// opt into the crypto deposit + sweep bundle see no difference (design
 	// doc 2026-07-11-crypto-deposit-sweep-design.md: "不配 ChainSet 的消费方零感知").
-	onchain *service.Onchain
+	//
+	// Atomic, and written at most once (CompareAndSwap from nil) by
+	// EnableOnchain: Onchain() and every RunInTx clone read it with no other
+	// lock held, and two concurrent EnableOnchain calls used to both pass a
+	// plain nil check and each build a live *service.Onchain, the loser of
+	// the write silently orphaned (2026-12-21 race audit F-4).
+	onchain atomic.Pointer[service.Onchain]
 
 	// attestor/authVerifier back WithAttestor (design doc §7, P5).
 	// attestor == nil (never calling WithAttestor) is the default: every
@@ -633,17 +640,28 @@ func (s *Service) FullReconciler(cfg service.FullReconciliationConfig) core.Full
 //   - Onchain() is readable on the clone and returns the same
 //     *service.Onchain the top-level Service has (EnableOnchain still refuses
 //     to configure one from here).
+//
+// The transaction is READ COMMITTED whatever the session's
+// default_transaction_isolation is (see RunInTxWithOptions).
 func (s *Service) RunInTx(ctx context.Context, fn func(*Service) error) error {
-	return s.RunInTxWithOptions(ctx, pgx.TxOptions{}, fn)
+	return s.RunInTxWithOptions(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
 // RunInTxWithOptions is RunInTx with explicit PostgreSQL transaction options.
 // Balance writes need READ COMMITTED so the read after a lock wait sees
 // preceding commits. Fixed-snapshot isolation is supported for reads, but
 // operations requiring a balance lock return core.ErrInvalidInput there.
+//
+// An empty opts.IsoLevel means READ COMMITTED, not the session default: a
+// deployment that sets default_transaction_isolation to REPEATABLE READ must
+// not turn every composed write into ErrInvalidInput. Name
+// pgx.RepeatableRead or pgx.Serializable explicitly to get a fixed snapshot.
 func (s *Service) RunInTxWithOptions(ctx context.Context, opts pgx.TxOptions, fn func(*Service) error) error {
 	if s.tx != nil {
 		return fmt.Errorf("ledger: RunInTx: already inside a transaction (nested RunInTx is not supported: it would open an independent transaction from the pool instead of composing with the outer one — call fn's *Service directly instead): %w", core.ErrInvalidInput)
+	}
+	if opts.IsoLevel == "" {
+		opts.IsoLevel = pgx.ReadCommitted
 	}
 
 	tx, err := s.pool.BeginTx(ctx, opts)
@@ -787,7 +805,7 @@ func (s *Service) withTx(tx pgx.Tx) *Service {
 	s.channelsMu.RLock()
 	channels := maps.Clone(s.channels)
 	s.channelsMu.RUnlock()
-	return &Service{
+	clone := &Service{
 		pool:    s.pool,
 		tx:      tx,
 		logger:  s.logger,
@@ -812,13 +830,6 @@ func (s *Service) withTx(tx pgx.Tx) *Service {
 		// clone's solvency reads already use it. Copying it would be a line
 		// no test could ever turn red, which is the shape I-54 exists to
 		// stop this file accumulating.
-		// onchain: carried for exactly the reason spelled out above for
-		// attestor/authVerifier -- Onchain() reads the field directly, and
-		// dropping it made tx.Onchain() return a bare nil on a Service whose
-		// top-level EnableOnchain had succeeded, so `tx.Onchain().IngestDeposit(...)`
-		// nil-panicked. Carrying it does not make the clone able to CHANGE
-		// onchain: EnableOnchain's own s.tx guard still refuses the write.
-		onchain:              s.onchain,
 		ledgerStore:          ls,
 		reserverStore:        s.reserverStore.WithDB(tx, ls),
 		bookingStore:         s.bookingStore.WithDB(tx),
@@ -842,6 +853,15 @@ func (s *Service) withTx(tx pgx.Tx) *Service {
 		verifiedBalanceStore: s.verifiedBalanceStore.WithDB(tx),
 		channels:             channels,
 	}
+	// onchain: carried for exactly the reason spelled out above for
+	// attestor/authVerifier -- Onchain() reads the field directly, and
+	// dropping it made tx.Onchain() return a bare nil on a Service whose
+	// top-level EnableOnchain had succeeded, so `tx.Onchain().IngestDeposit(...)`
+	// nil-panicked. Carrying it does not make the clone able to CHANGE
+	// onchain: EnableOnchain's own s.tx guard still refuses the write. An
+	// atomic.Pointer cannot be copied in the literal above, hence the Store.
+	clone.onchain.Store(s.onchain.Load())
+	return clone
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,8 +1023,10 @@ func (s *Service) EnableOnchain(chains core.ChainSet, reader core.ChainReader, s
 	if s.tx != nil {
 		return nil, fmt.Errorf("ledger: EnableOnchain: called on a transaction-bound store; s.onchain would be set on a clone that RunInTx discards when the callback returns, leaving the top-level Service.Onchain() nil despite this call reporting success -- call EnableOnchain on the top-level Service instead: %w", core.ErrInvalidInput)
 	}
-	if s.onchain != nil {
-		return nil, fmt.Errorf("ledger: EnableOnchain: already configured")
+	// Fast path only: the CompareAndSwap below is what actually makes this
+	// at-most-once when two calls race past this check together.
+	if s.onchain.Load() != nil {
+		return nil, fmt.Errorf("ledger: EnableOnchain: already configured: %w", core.ErrConflict)
 	}
 	deps := service.OnchainDeps{
 		Registry:            postgres.NewDepositAddressStore(s.pool),
@@ -1050,13 +1072,18 @@ func (s *Service) EnableOnchain(chains core.ChainSet, reader core.ChainReader, s
 	if err := onchain.ValidateReconcileFailureLimits(); err != nil {
 		return nil, fmt.Errorf("ledger: EnableOnchain: %w", err)
 	}
-	s.onchain = onchain
-	return s.onchain, nil
+	if !s.onchain.CompareAndSwap(nil, onchain) {
+		// A concurrent EnableOnchain won. This instance was never published
+		// (nothing was started on it), so dropping it leaks nothing.
+		return nil, fmt.Errorf("ledger: EnableOnchain: already configured: %w", core.ErrConflict)
+	}
+	return onchain, nil
 }
 
 // Onchain returns the crypto deposit + sweep subsystem, or nil if
-// EnableOnchain was never called.
-func (s *Service) Onchain() *service.Onchain { return s.onchain }
+// EnableOnchain was never called. Safe to call concurrently with
+// EnableOnchain.
+func (s *Service) Onchain() *service.Onchain { return s.onchain.Load() }
 
 // onchainTxComposer adapts (*Service).RunInTx to service.TxComposer, so
 // service/onchain.go's confirmed-transition + deposit_confirm journal
@@ -1114,8 +1141,8 @@ func (c onchainTxComposer) AuthorizeTemplate(ctx context.Context, templateCode s
 // advances and every batch is still signed, it just is not published
 // anywhere outside this database. Consumers that do have an anchor can
 // override this with their own worker.SetAttestor(as) call after Worker
-// returns; a plain setter call like that simply replaces the auto-wired
-// default. Previously SetAttestor had to be called manually and no shipped
+// returns and before Run; a setter call like that simply replaces the
+// auto-wired default (after Run it is refused with an error). Previously SetAttestor had to be called manually and no shipped
 // entry point ever did, so a WithAttestor deployment's batch chain never
 // advanced even though DefaultWorkerConfig configured an interval for it.
 //
@@ -1124,7 +1151,7 @@ func (c onchainTxComposer) AuthorizeTemplate(ctx context.Context, templateCode s
 // FullReconcileInterval, so the seventeen checks it runs -- including
 // unauthorized_journals, checkpoint_balance and journal_dr_cr -- looked
 // enabled while nothing ever registered the reconciler that makes them run.
-// Override it after this returns if you want a non-default
+// Override it after this returns (and before Run) if you want a non-default
 // FullReconciliationConfig.
 func (s *Service) Worker(cfg service.WorkerConfig) (*service.Worker, error) {
 	if s.tx != nil {
@@ -1163,27 +1190,44 @@ func (s *Service) Worker(cfg service.WorkerConfig) (*service.Worker, error) {
 	w := service.NewWorker(rollupSvc, expirationSvc, reconcileSvc, snapshotSvc, systemRollupSvc, cfg, engine)
 	// Partition management: keeps the journal_entries monthly-partition
 	// horizon ahead of now (advisory-locked; see service/partition.go).
-	w.SetPartitionService(service.NewPartitionService(postgres.NewPartitionStore(s.pool), engine))
-	w.SetPool(s.pool)
+	//
+	// Every setter below returns an error only once the Worker is running;
+	// this one was built three lines up and nothing else holds it, so they
+	// cannot fail here. They are still checked: an ignored error is how a
+	// wiring step goes missing without anyone noticing.
+	if err := w.SetPartitionService(service.NewPartitionService(postgres.NewPartitionStore(s.pool), engine)); err != nil {
+		return nil, fmt.Errorf("ledger: Worker: %w", err)
+	}
+	if err := w.SetPool(s.pool); err != nil {
+		return nil, fmt.Errorf("ledger: Worker: %w", err)
+	}
 	// Wire the poller that backs Worker.Subscribe. This does not start the
 	// callback loop -- only Subscribe does that -- but it means a consumer who
 	// subscribes gets a working subscription without having to know about a
 	// separate wiring call. Before this, Subscribe built a dispatcher with a
 	// nil poller, which failed on every tick, logged, and delivered nothing.
-	w.SetLocalPoller(eventPoller)
+	if err := w.SetLocalPoller(eventPoller); err != nil {
+		return nil, fmt.Errorf("ledger: Worker: %w", err)
+	}
 	// The full reconciliation suite, wired for the same reason SetAttestor is
 	// (see this method's doc comment). FullReconciler's own SetAuthCheck
 	// contract makes a nil AuthVerifier skip the auth check rather than run
 	// with one, so wiring this unconditionally makes no policy decision here.
-	w.SetFullReconciler(s.FullReconciler(service.FullReconciliationConfig{}))
+	if err := w.SetFullReconciler(s.FullReconciler(service.FullReconciliationConfig{})); err != nil {
+		return nil, fmt.Errorf("ledger: Worker: %w", err)
+	}
 	if s.attestor != nil {
-		w.SetAttestor(s.attestationServiceUnchecked(nil))
+		if err := w.SetAttestor(s.attestationServiceUnchecked(nil)); err != nil {
+			return nil, fmt.Errorf("ledger: Worker: %w", err)
+		}
 	}
 	// Not a dependency the Worker calls -- it is what makes "this deployment
 	// has no way to verify its own journals" a line in StartupReport instead
 	// of an absence nobody can observe (w3-review/money-path.md M-6). Passed
 	// unconditionally, nil included: nil is the case worth reporting.
-	w.SetAuthVerifier(s.authVerifier)
+	if err := w.SetAuthVerifier(s.authVerifier); err != nil {
+		return nil, fmt.Errorf("ledger: Worker: %w", err)
+	}
 	// Same check (*Service).AssertRuntimeRole exposes for a composition root
 	// to call by hand, run here so a Worker built through the facade always
 	// carries the answer without the consumer having to remember to call it
@@ -1198,9 +1242,13 @@ func (s *Service) Worker(cfg service.WorkerConfig) (*service.Worker, error) {
 	// signal at all (2026-09 consumer audit F-C1).
 	roleCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	w.SetRuntimeRoleWarning(postgres.CheckRuntimeRole(roleCtx, s.DBTX(), postgres.AppRole))
+	if err := w.SetRuntimeRoleWarning(postgres.CheckRuntimeRole(roleCtx, s.DBTX(), postgres.AppRole)); err != nil {
+		return nil, fmt.Errorf("ledger: Worker: %w", err)
+	}
 	if s.silentWorker {
-		w.AllowSilent()
+		if err := w.AllowSilent(); err != nil {
+			return nil, fmt.Errorf("ledger: Worker: %w", err)
+		}
 	}
 	return w, nil
 }

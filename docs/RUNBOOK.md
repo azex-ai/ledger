@@ -32,6 +32,7 @@ this runbook corresponds to a violated or at-risk invariant from that document.
 19. [Corrupt reversal chain](#19-corrupt-reversal-chain)
 20. [The external anchor was poisoned (verify welded to TAMPERED)](#20-the-external-anchor-was-poisoned-verify-welded-to-tampered)
 21. [A forged attestation row was appended (discard is time-limited)](#21-a-forged-attestation-row-was-appended-discard-is-time-limited)
+22. [Upgrading across migrations 033 / 034 (period-close order, checkpoint version)](#22-upgrading-across-migrations-033--034-period-close-order-checkpoint-version)
 22. [Pending timeout sweeper: pending money it cannot release](#22-pending-timeout-sweeper-pending-money-it-cannot-release)
 
 Backup & disaster recovery (PITR, RPO/RTO, restore drill) lives in its own
@@ -1958,6 +1959,7 @@ value.
 | `ledger_dead_letters_unbooked` / `ledger_dead_letter_oldest_age_seconds` | The dead-letter queue's depth and the age of its oldest still-unbooked row, sampled once per deep-reorg recheck tick. | Self-clearing: a row whose deposit was booked in the end (replayed, or the cause self-healed) leaves the gauge on its own, so a non-zero depth means work that is still owed. Depth alone is not enough — a depth of 3 seconds old is an inbox, the same depth a week old is a forgotten queue. [§18](#18-a-deposit-was-dead-lettered). |
 | `ledger_job_tick_completed_total{job}` / `ledger_job_tick_failed_total{job}` / `ledger_job_tick_skipped_locked_total{job}` / `ledger_job_panicked_total{job}` | Per-tick outcome of every background job, this library's generic worker loops included. `increase(ledger_job_tick_completed_total{job="..."}[window]) == 0` is the stalled-job alert; `skipped_locked` is what distinguishes "another replica is doing the work" from "nobody is". | The onchain jobs and their exact labels: `onchain_watch:<chain_id>` (forward scan, per chain), `sweep:<chain_id>` (collection, per chain — the prefix is `sweep:` and not `onchain_sweep:` because that string is also the advisory-lock key, and renaming it would let two releases sweep the same nonce during a rolling deploy), `onchain_recheck` (drives pending/confirming deposits to confirmed — **the loop that actually credits pull-path deposits**), `onchain_reorg_recheck` (the only reorg detector; also samples the dead-letter backlog), `onchain_registration_rescan`. A panicking tick counts as both `panicked` and `failed`. |
 | `ledger_rollup_items_failed_total` | A rollup queue item's claim was released after a failed processing attempt (`RollupService.processItem` returned an error). | Check `RollupItemFailed`-adjacent logs (`"service: rollup: process item failed"`) for the specific `holder`/`currency_id`/`classification_id` and the underlying error. That dimension's checkpoint stops advancing until a retry succeeds -- balance reads stay correct via the delta path meanwhile ([§3](#3-rollup-queue-is-backlogged)'s "critical fact"), so this is urgency-by-volume, not an immediate correctness incident. |
+| `ledger_rollup_writes_dropped_total` | A rollup worker's checkpoint write was refused because the row changed between its read and its write (`balance_checkpoints.version`, migration 034): another worker took the item over, `RebuildCheckpoint` repaired the row, or something outside this library wrote it. The result is discarded, the item keeps its claim and is retried after the lease; it is counted neither as processed nor as failed. | Occasional increments are expected around re-dirties, lease expiries and rebuilds. A sustained rate means writers keep colliding on the same dimensions: look for a second writer of `balance_checkpoints` (a host job, a raw script, a release that is still rolling out), or a lease shorter than a rollup batch takes. Balance reads stay exact meanwhile (checkpoint + delta). |
 | `ledger_template_failed_total{template, reason}` | An `entry_templates` execution failed (`TemplateFailed`). | The triggering business operation did not get its accounting posted. Cross-reference `reason` against [§7](#7-journal-posting-failures)'s table (same reason vocabulary) and find the caller that invoked the template. |
 | `ledger_sweep_address_unreadable_total{chain_id}` | `ChainScanner.ScanBalances` could not read one or more deposit addresses' on-chain balance this sweep round. | Those addresses are excluded from that round's sweep-eligible set (not defaulted to zero) and simply retry next cycle. A single occurrence is an RPC hiccup; a sustained nonzero rate means that chain's RPC provider is degraded -- check node/provider health for that chain. |
 | `ledger_deposit_review_required_total{chain_id, reason}` | A deposit reached its confirmation threshold but was routed to human review instead of auto-crediting (M3 compensating controls, design doc §9). `reason` is one of `over_ceiling`, `reconcile_mismatch`, `reconcile_unavailable`, `token_unconfigured`, `onchain_unverified` — plus `shallow_reorg_returned`, which is NOT a booking status and will not appear in the review queue. | Go straight to [§13](#13-large--unreconciled-deposit-parked-in-review) -- this metric is that section's alert source, and it lists what each reason means. `onchain_unverified` is in the payment-affecting table above instead: it is a security signal, not review traffic. |
@@ -2632,6 +2634,74 @@ suffix so the honest attestation job can extend the chain again.
 > tracked as follow-up, not done. Until then this is an operational
 > discipline with a clock on it, which is exactly why it is written down
 > here rather than left implied by the door's existence.
+
+---
+
+## 22. Upgrading across migrations 033 / 034 (period-close order, checkpoint version)
+
+Both come from the 2026-12-21 race audit (F2, F3). Apply them with the usual
+migrate-then-deploy order. Two of the steps below are checks to run before
+the deploy, one is a rule for while it rolls out.
+
+### Before deploying 033: would the active close line change?
+
+033 switches the active period-close line from "newest `created_at`" to
+"highest `id`" (I-15). For every close written under the period-close
+barrier the two agree. Closes written before the barrier existed may not,
+and then the active line would move at deploy time. 033 checks this itself
+and refuses, but a refusal leaves `schema_migrations` at version 33 marked
+dirty, so check first. Read-only:
+
+```sql
+SELECT 'by_created_at' AS ordering, id, uid, close_before, created_at
+FROM (SELECT * FROM period_closes ORDER BY created_at DESC, id DESC LIMIT 1) a
+UNION ALL
+SELECT 'by_id', id, uid, close_before, created_at
+FROM (SELECT * FROM period_closes ORDER BY id DESC LIMIT 1) b;
+```
+
+No rows, or two rows with the same `close_before`: deploy. Different
+`close_before` values: decide which line is meant to be in force (neither
+ordering knows; the close log, `note` and `actor_id` are what you have), and
+append it with `ClosePeriod` **on the release you are running now**. A new
+line is the newest under both orderings, the query above then agrees, and
+033 applies.
+
+If 033 already refused (`ledger: migration 033 would change the active
+period-close line ...`): nothing in it was applied -- the file runs as one
+transaction and the check is its first statement. Append the intended line
+as above, then clear the dirty mark and migrate again:
+
+```sql
+-- only after the refusal above; check first that it says version 33, dirty
+SELECT version, dirty FROM schema_migrations;
+UPDATE schema_migrations SET version = 32, dirty = false WHERE version = 33 AND dirty;
+```
+
+### While 034 rolls out: no RebuildCheckpoint until the old release is gone
+
+034 gives `balance_checkpoints` a `version` that a trigger replaces with a
+fresh sequence value on every INSERT and UPDATE. The rollup write on this
+release only applies when the row still has the version the worker read.
+
+- **Old-release workers writing during the rollout are harmless to the new
+  ones.** Their upsert does not know the column exists, but the trigger
+  still changes it, so a new worker that read the row before an old write is
+  refused (counted in `ledger_rollup_writes_dropped_total`) and the item is
+  retried. Rollup arithmetic is base + the exact entry range after it, so a
+  write from either release on top of a correct base is correct.
+- **What stays open until the old release is fully gone is F3 itself.** The
+  old rollup write has no version check, so an old worker that read a
+  checkpoint before `RebuildCheckpoint` repaired it can still write over the
+  repair, exactly as before 034. Do not call `RebuildCheckpoint` until no
+  process of the previous release is running. If you must repair during the
+  rollout, stop the old release's workers first. Money-leaving paths read
+  `RecomputeBalance`, which never reads a checkpoint (I-23), so this window
+  affects `GetBalance` readers only.
+- **Deleting checkpoint rows is not needed and not a runtime path**
+  (`ledger_app` holds no DELETE on the table). If an owner-run cleanup does
+  delete rows, the recreated rows draw new versions from the sequence, so a
+  worker in flight cannot match them; no rollup stop is required for that.
 
 ---
 

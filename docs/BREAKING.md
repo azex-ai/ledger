@@ -38,6 +38,71 @@ use at least 1.27.5 and rebuild the host executable. The repository's
 `go.work` recommends Go 1.27.5. Consumers who import a module directly use
 their own toolchain settings.
 
+### service.CheckpointReadWriter.UpsertCheckpoint
+
+The signature is now `UpsertCheckpoint(ctx, cp, expectedVersion int64)
+(bool, error)`. `expectedVersion` is the `Version` of the checkpoint you read
+before computing `cp`, or 0 if you read none. Return `false, nil` without
+writing when the stored row no longer has that version. Custom
+implementations must give the row a new version on every write, one never
+issued before for that row. The postgres adapter
+(`postgres.RollupAdapter.UpsertCheckpoint`) gets this from migration 034's
+trigger. Callers that write
+checkpoints directly pass the version they read and handle `false`; the
+rollup worker drops its result in that case. `service.BalanceCheckpoint`
+gains a `Version` field.
+
+### service.AccountEntrySummer.SumEntriesByAccountClassification
+
+The method takes one more argument: `watermarks map[int64]int64`, keyed by
+classification id. Sum each classification's entries with
+`id <= watermarks[classification_id]`. Skip classifications that are not in
+the map. Do not read the watermark from `balance_checkpoints` yourself.
+`service.ReconciliationService.ReconcileAccount` passes the `last_entry_id`
+of each checkpoint row it read, so the row is compared with exactly the
+entries it covers. `postgres.RollupAdapter.SumEntriesByAccountClassification`
+has the same new signature.
+
+### balance_checkpoints.version (migration 034)
+
+Run migration 034. It adds `balance_checkpoints.version BIGINT NOT NULL
+DEFAULT 1`, the sequence `balance_checkpoint_version_seq` (starts at 2) and
+the trigger `balance_checkpoints_version`, which stamps every INSERT and
+UPDATE on the table with the next value of that sequence. Existing rows keep
+version 1. Writers do not set `version` themselves; a value a statement sets
+is overwritten. Anything that writes `balance_checkpoints` outside this
+library, and the previous release during a rolling deploy, therefore changes
+the version without knowing about it, and a rollup worker that read the row
+earlier is refused. Do not run `RebuildCheckpoint` until no process of the
+previous release is left: the previous release's rollup write has no version
+check and can still undo a repair (docs/RUNBOOK.md §22).
+
+### period_closes ordering (migration 033)
+
+The active close line is the period close with the highest `id`, which is
+the one that committed last. `created_at` no longer decides it. Run migration
+033. It changes `period_closes.created_at` to default to `clock_timestamp()`
+and drops `idx_period_closes_created`. Existing rows are not rewritten.
+
+Before deploying, run the read-only query in docs/RUNBOOK.md §22. If the
+newest row by `created_at` and the newest row by `id` have different
+`close_before` values, the switch would change the active close line, and
+migration 033 refuses with `would change the active period-close line`
+(nothing applied, version 33 left dirty). Append the line you intend with
+`ClosePeriod` on the current release first; RUNBOOK §22 has the steps.
+
+### core.Metrics.RollupWriteDropped
+
+`core.Metrics` gains `RollupWriteDropped()`. The rollup worker calls it when
+its checkpoint write is refused because the row changed since it was read
+(migration 034's version). Such an item is no longer counted by
+`RollupProcessed`, and `RollupWorker.ProcessBatch` no longer includes it in
+the count it returns; it is not counted by `RollupItemFailed` either.
+Embedding `core.NoopMetrics`: nothing to do. Implementing the interface by
+hand: add the method, or switch to embedding.
+`observability.PrometheusMetrics.RollupWriteDropped` increments
+`ledger_rollup_writes_dropped_total`.
+
 ### Service.RunInTxWithOptions
 
 Balance-locking writes now require statement-level snapshots. Hosts using
@@ -46,6 +111,95 @@ Balance-locking writes now require statement-level snapshots. Hosts using
 snapshot can predate an already committed reservation or account freeze,
 even after the lock wait. The ledger returns `core.ErrInvalidInput` before
 such a write. Read-only transactions can keep their previous isolation.
+
+### Service.RunInTx, Service.RunInTxWithOptions and every pool-mode store write (isolation no longer inherited)
+
+Run time only; no signature changed. Transactions the library opens itself
+now name `READ COMMITTED` instead of inheriting the session's
+`default_transaction_isolation`. This covers `RunInTx`, `RunInTxWithOptions`
+with an empty `IsoLevel`, and every store method that opens its own
+transaction in pool mode: `PostJournal`, `ExecuteTemplate(Batch)`,
+`ReverseJournal(Fraction)`, `Reserve`, `Settle`, `SettlePartial`,
+`FinalizeSettlement`, `Release`, `Booker.Transition`, period close, account
+policy, attestation and the other writers. Snapshot reads that already
+requested `REPEATABLE READ` keep it.
+
+What a host must do:
+
+- Nothing, if the server runs the PostgreSQL default (`READ COMMITTED`).
+- If a deployment sets `default_transaction_isolation` to `REPEATABLE READ` or
+  `SERIALIZABLE` (server, database or role), library writes now succeed where
+  they used to return `core.ErrInvalidInput`. The most visible effect is
+  `service.ExpirationService`: under that setting it used to log one `Error`
+  per reservation and never release an expired hold. It now releases them.
+- A host that relied on the session default to run its own writes inside
+  `RunInTx` at a stricter level must now ask for that level with
+  `RunInTxWithOptions`. Balance-locking writes still refuse it.
+
+### Reserver.Settle, Reserver.SettlePartial, Reserver.FinalizeSettlement and Reserver.Release
+
+Run time only; no signature changed. Before taking the reservation's row lock,
+each now takes the idempotency lock on its key, then the balance locks on the
+reservation's `(holder, currency)` and `(SystemAccountHolder(holder),
+currency)` pairs, and holds them to commit (I-4, I-49). What a host must do:
+
+- Run them in a `READ COMMITTED` transaction, like every other balance-locking
+  write (see `Service.RunInTxWithOptions` above). Under `REPEATABLE READ` or
+  `SERIALIZABLE` they now return `core.ErrInvalidInput`.
+- In a composed transaction that already holds balance locks on other pairs
+  before it calls one of these, take the whole set first with
+  `LockForTemplates` (`Capture` and `Exchange` already do). Otherwise the
+  transaction can deadlock with a concurrent deposit; PostgreSQL resolves that
+  as `core.ErrTransient`, so replay it with unchanged keys.
+- In a composed transaction, call `Booker.Transition`, `ReverseJournal` and
+  `ReverseJournalFraction` **before** these methods, not after. They take a
+  booking row or an original-journal row lock, and other paths take those rows
+  before the balance locks: `Transition` followed by `PostJournal` with
+  `EventUID` (the Event-Journal recipe, and every redelivered deposit webhook),
+  and a pool-mode reversal of the same journal. Before this change a
+  transaction such as `RunInTx{ Settle; Transition(B) }` held only the
+  reservation row when it reached `Transition` and never deadlocked. It now
+  holds the balance locks, and a concurrent `RunInTx{ Transition(B);
+  PostJournal(EventUID) }` on the same booking deadlocks with it
+  (`TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit`; the
+  same shape with `ReverseJournal` is
+  `TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal`).
+  Reordering to `RunInTx{ Transition(B); Settle; charge }` removes the cycle
+  (`TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit`).
+- A journal posted after one of these methods takes its idempotency lock after
+  the balance locks. It can only cycle with another transaction that holds the
+  same key and is waiting for these pairs, which means a key reused by an
+  unrelated operation. Give every journal its own key. A replay of the same
+  composed transaction does not cycle, because it blocks on the first
+  idempotency lock before it holds anything.
+- If a transaction breaks either rule, PostgreSQL detects the deadlock and
+  aborts one side, and the ledger returns `core.ErrTransient` (`core.IsRetryable`
+  is true). Nothing from the aborted side is committed. Roll back and rerun the
+  whole `RunInTx` callback with the same idempotency keys; rerunning only the
+  failed call inside the aborted transaction is not possible.
+  `ledger.RetryIdempotent` fits single-key operations; for a composed
+  transaction, derive every key from the operation's business identifier
+  outside the retry loop.
+- A gated `Reserve` (`RequireVerifiedBalance`) for the same holder and currency
+  now waits for an open settling transaction to commit or roll back. A
+  long-running `RunInTx` callback around `Settle` delays withdrawals by the
+  same amount.
+
+`RunInTx{ Settle; charge }` on the reservation's own pairs, as
+`examples/billing` composes it, is safe against concurrent deposits, Reserve
+and other discharges. Its charge's idempotency lock comes after the balance
+locks, so the key rule above applies.
+
+### LedgerStore.PostJournal and ReserverStore.Reserve (duplicate key after the locked recheck)
+
+The `InsertJournal` and `InsertReservation` queries now use `ON CONFLICT
+(idempotency_key) DO NOTHING`. A writer that bypasses the idempotency lock can
+still commit the same key after the store's locked recheck. The store then
+re-reads the row and resolves the call: the same payload returns the original
+record, and a different payload returns `core.ErrConflict`. Before this
+change, these calls failed with `25P02`, the error PostgreSQL returns after a
+transaction has aborted. Callers that matched that error's text must match
+`core.ErrConflict` instead.
 
 ### GetSnapshotBalance and GetBalanceTrends
 
@@ -165,6 +319,43 @@ row count. The internal queries `GetBalanceTrendGapFill`,
 `GetSnapshotBalances`, `ListBalancesAtForHolderCurrency` and
 `ListSnapshotsByDateRange` have been consolidated into `ListBalanceHistory`.
 Use the public snapshot and trend readers to obtain balances.
+
+### service.Worker setters: SetEventDeliverer, SetFullReconciler, SetPartitionService, SetAttestor, SetPool, SetAuthVerifier, SetRuntimeRoleWarning, SetLocalPoller, AllowSilent
+
+Each of these now returns `error`. Configure the Worker before `Run` and
+check the result: once `Run` has started, every one of them changes nothing
+and returns an error wrapping `core.ErrInvalidInput`. Run reads the
+configuration once, at startup, and the job loops never re-read it, so a
+late call used to race the running jobs (and `SetEventDeliverer(nil)` turned
+every later tick into a recovered panic). `SetAttestor` can still override
+the anchorless default that `ledger.Service.Worker` wires, between
+`Worker()` and `Run`; it can no longer swap the anchor on a running Worker.
+Callers that ignored the setters' (formerly absent) result still compile;
+`errcheck` will flag them.
+
+### service.Worker.Subscribe
+
+Every `Subscribe` after `Run` now returns an error wrapping
+`core.ErrInvalidInput`, not only the first. Register all in-process handlers
+before starting the Worker. A second `Subscribe` on a running Worker used to
+succeed and race the event_callback loop.
+
+### ledger.Service.EnableOnchain
+
+A second call — including one racing the first — fails with an error
+wrapping `core.ErrConflict` and returns no instance. Exactly one call ever
+succeeds, and `Onchain()` and every `RunInTx` clone return that one
+instance. The second call already failed before; only the wrapped sentinel
+is new, so `errors.Is(err, core.ErrConflict)` now identifies it.
+
+### server.Server optional dependencies
+
+`SetDepositAddressProvider`, `SetDepositIngester`, `SetDeadLetterService`,
+`SetDepositReviewer`, `SetWebhookNonceRecorder`, `SetMetricsHandler` and
+`SetHolderSurface` keep their signatures and are now safe to call while the
+Server is serving. Still wire them before serving:
+`SetWebhookNonceRecorder` in particular leaves replay protection off for
+every callback that arrives before it is installed.
 
 ## [0.7.0] — 2026-11-26
 

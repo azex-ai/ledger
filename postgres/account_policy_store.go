@@ -61,7 +61,7 @@ func (s *AccountPolicyStore) SetPolicy(ctx context.Context, input core.AccountPo
 		return s.setPolicyWithQueries(ctx, s.q, input)
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: set account policy: begin tx: %w", err)
 	}

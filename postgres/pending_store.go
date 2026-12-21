@@ -500,7 +500,7 @@ func (s *PendingStore) checkPendingBalanceAndPost(
 		return nil, fmt.Errorf("%s: authorize: %w", errPrefix, err)
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("%s: begin: %w", errPrefix, err)
 	}

@@ -66,6 +66,7 @@ type PrometheusMetrics struct {
 	eventDeliveryFailed  prometheus.Counter
 	eventDead            prometheus.Counter
 	rollupItemFailed     prometheus.Counter
+	rollupWriteDropped   prometheus.Counter
 	reconcileCheckResult *prometheus.CounterVec
 
 	// Histograms
@@ -204,6 +205,11 @@ func NewPrometheusMetrics() *PrometheusMetrics {
 			Namespace: ns,
 			Name:      "rollup_items_failed_total",
 			Help:      "Total rollup queue items whose claim was released after a failed processing attempt.",
+		}),
+		rollupWriteDropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: ns,
+			Name:      "rollup_writes_dropped_total",
+			Help:      "Total rollup checkpoint writes refused because the checkpoint row changed since the worker read it.",
 		}),
 		reconcileCheckResult: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns,
@@ -387,7 +393,7 @@ func NewPrometheusMetrics() *PrometheusMetrics {
 		m.rollupProcessed, m.reconcileCompleted,
 		m.idempotencyCollision, m.templateFailed, m.bookingTransitioned,
 		m.eventDelivered, m.eventDeliveryFailed, m.eventDead,
-		m.rollupItemFailed, m.reconcileCheckResult,
+		m.rollupItemFailed, m.rollupWriteDropped, m.reconcileCheckResult,
 		m.journalLatency, m.rollupLatency, m.snapshotLatency, m.journalEntryCount,
 		m.pendingRollups, m.activeReservations, m.checkpointAge,
 		m.balanceDrift, m.negativeBalanceDetected, m.reconcileGap, m.reservedAmount,
@@ -479,6 +485,9 @@ func (m *PrometheusMetrics) EventDead() { m.eventDead.Inc() }
 // RollupItemFailed increments the counter of rollup queue items released
 // after a failed processing attempt.
 func (m *PrometheusMetrics) RollupItemFailed() { m.rollupItemFailed.Inc() }
+
+// RollupWriteDropped increments ledger_rollup_writes_dropped_total.
+func (m *PrometheusMetrics) RollupWriteDropped() { m.rollupWriteDropped.Inc() }
 
 // ReconcileCheckResult records one outcome of the full reconciliation suite.
 func (m *PrometheusMetrics) ReconcileCheckResult(checkName string, passed bool) {

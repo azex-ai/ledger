@@ -50,6 +50,14 @@ type Metrics interface {
 	// RollupItemFailed is emitted whenever a rollup queue item's claim is
 	// released after a failed processing attempt (failed_attempts is bumped).
 	RollupItemFailed()
+	// RollupWriteDropped is emitted whenever a rollup worker's checkpoint
+	// write is refused because the row changed between its read and its
+	// write (balance_checkpoints.version, migration 034) -- another worker
+	// took the item over, or RebuildCheckpoint repaired the row. The item
+	// is neither counted by RollupProcessed nor by RollupItemFailed; it
+	// keeps its claim and is retried after the lease. A sustained rate on
+	// one deployment means writers keep colliding on the same dimensions.
+	RollupWriteDropped()
 	// ReconcileCheckResult is emitted once per check in the full
 	// reconciliation suite. checkName must come from the fixed set of check
 	// names (e.g. "orphan_entries") to keep cardinality bounded.
@@ -298,6 +306,7 @@ func (NoopMetrics) EventDelivered()                              {}
 func (NoopMetrics) EventDeliveryFailed()                         {}
 func (NoopMetrics) EventDead()                                   {}
 func (NoopMetrics) RollupItemFailed()                            {}
+func (NoopMetrics) RollupWriteDropped()                          {}
 func (NoopMetrics) ReconcileCheckResult(string, bool)            {}
 func (NoopMetrics) JournalLatency(time.Duration)                 {}
 func (NoopMetrics) RollupLatency(time.Duration)                  {}

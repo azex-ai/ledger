@@ -219,10 +219,10 @@ func (s *Service) Exchange(ctx context.Context, in ExchangeInput) (*ExchangeResu
 		// canonical order -- before Reserve takes the source pair on its own.
 		// Every idempotency key the transaction later uses is named here:
 		// the two template keys ride in `requests`, Reserve's and Settle's
-		// are the extras. Settle does not take an advisory idempotency lock
-		// today (its replay guard is the reservation row lock), but leaving
-		// its key out of the set would make the pre-acquired order silently
-		// incomplete the day it does -- the ABBA shape LockForTemplates
+		// are the extras. Settle takes an advisory idempotency lock on its
+		// key and then the reservation's balance pairs before its row lock;
+		// leaving its key out of this set would take that idempotency lock
+		// after the balance locks below -- the ABBA shape LockForTemplates
 		// exists to rule out.
 		if err := tx.LockForTemplates(ctx, requests, key+":reserve", key+":settle"); err != nil {
 			return fmt.Errorf("ledger: exchange: %w", err)

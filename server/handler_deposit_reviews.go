@@ -43,7 +43,7 @@ type DepositReviewer interface {
 // SetDepositReviewer installs the crypto-deposit human-review service. Pass
 // nil (the default) to leave GET/POST /deposits/reviews* answering
 // bizcode.FeatureNotEnabled.
-func (s *Server) SetDepositReviewer(r DepositReviewer) { s.depositReviewer = r }
+func (s *Server) SetDepositReviewer(r DepositReviewer) { s.depositReviewer.Store(r) }
 
 type rejectDepositReviewRequest struct {
 	Reason string `json:"reason"`
@@ -70,7 +70,8 @@ func (s *Server) reviewActorFrom(ctx context.Context) string {
 // review, oldest first (design doc §9.4) -- the review queue an on-call
 // operator works through (see docs/RUNBOOK.md).
 func (s *Server) handleListDepositReviews(w http.ResponseWriter, r *http.Request) {
-	if s.depositReviewer == nil {
+	reviewer := s.depositReviewer.Load()
+	if reviewer == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
@@ -78,7 +79,7 @@ func (s *Server) handleListDepositReviews(w http.ResponseWriter, r *http.Request
 	cursor := r.URL.Query().Get("cursor")
 	limit := parsePageLimit(r)
 
-	bookings, nextCursor, err := s.depositReviewer.ListReviews(r.Context(), cursor, limit)
+	bookings, nextCursor, err := reviewer.ListReviews(r.Context(), cursor, limit)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -102,13 +103,14 @@ func (s *Server) handleApproveDepositReview(w http.ResponseWriter, r *http.Reque
 		httpx.Error(w, httpx.ErrBadRequest("invalid deposit booking uid"))
 		return
 	}
-	if s.depositReviewer == nil {
+	reviewer := s.depositReviewer.Load()
+	if reviewer == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
 
 	actor := s.reviewActorFrom(r.Context())
-	booking, err := s.depositReviewer.ApproveReview(r.Context(), uid, actor)
+	booking, err := reviewer.ApproveReview(r.Context(), uid, actor)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -127,7 +129,8 @@ func (s *Server) handleRejectDepositReview(w http.ResponseWriter, r *http.Reques
 		httpx.Error(w, httpx.ErrBadRequest("invalid deposit booking uid"))
 		return
 	}
-	if s.depositReviewer == nil {
+	reviewer := s.depositReviewer.Load()
+	if reviewer == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
@@ -143,7 +146,7 @@ func (s *Server) handleRejectDepositReview(w http.ResponseWriter, r *http.Reques
 	}
 
 	actor := s.reviewActorFrom(r.Context())
-	booking, err := s.depositReviewer.RejectReview(r.Context(), uid, actor, req.Reason)
+	booking, err := reviewer.RejectReview(r.Context(), uid, actor, req.Reason)
 	if err != nil {
 		httpx.Error(w, err)
 		return

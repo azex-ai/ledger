@@ -178,9 +178,15 @@ such hazard: there is no amount to apply twice.
   AST gate cited among this section's pins below
   (`TestIdempotencyKeyScopeMatchesInvariantI3`) requires every `*Input` type
   in `core` to be classified one way or the other.
-- The store layer re-reads the persisted row after a `23505` race:
-  if payload matches, it returns the original record; if payload diverges,
-  it returns `ErrConflict`.
+- The journal and reservation inserts (`InsertJournal`, `InsertReservation`)
+  are `ON CONFLICT (idempotency_key) DO NOTHING`: a key that lands after the
+  locked recheck (only possible from a writer that bypassed the idempotency
+  advisory lock) returns no row instead of raising `23505`, the transaction
+  stays usable, and the store re-reads the persisted row — same payload
+  returns the original record, a diverging payload returns `ErrConflict`.
+  (Until 2026-12-21 this bullet described a re-read issued after a raised
+  `23505`, in the transaction that error had already aborted; it could only
+  ever fail with `25P02` — race audit F6.)
 
 `idempotency_key` shares its lifecycle with the record it's attached to —
 there is no separate TTL or expiry on the key itself. A key is only as
@@ -264,6 +270,12 @@ caller-supplied key via the `Idempotency-Key` header (api-contract.md §9).
 - `postgres.TestPendingStore_AddPending_Idempotent`
 - `postgres.TestReserverStore_Reserve_Idempotent`
 - `postgres.TestIdempotency_ConcurrentSameKey` (100 goroutines, same key)
+- `postgres.TestPostJournal_InsertConflictWithLockBypassingWriterResolvesIdempotently`
+  and `postgres.TestReserve_InsertConflictWithLockBypassingWriterResolvesIdempotently`
+  — a direct-SQL writer holds the same key uncommitted, the store's INSERT is
+  observed waiting on it, the writer commits: same payload must return the
+  writer's row, a different payload `core.ErrConflict`. Red before the
+  `ON CONFLICT` change (`25P02`).
 - `postgres.TestSettlePartial_IdempotentReplay`
 - `postgres.TestConfirmPending_ConcurrentSameKey_NeverInsufficientBalance`
 - `postgres.TestReserverStore_Settle_IdempotentReplay`
@@ -278,8 +290,28 @@ caller-supplied key via the `Idempotency-Key` header (api-contract.md §9).
 
 Reservation creation atomically (a) takes a per-(holder, currency) advisory
 lock, (b) re-checks `available = Σ balance(role=available) - SUM(active
-reservations)` (the I-11 basis), and (c) inserts the reservation. Settle and
-Release transition the same row under its own row lock.
+reservations)` (the I-11 basis), and (c) inserts the reservation. Settle,
+SettlePartial, FinalizeSettlement and Release transition the same row under
+its own row lock, taken AFTER the same canonical locks every write path uses:
+idempotency key → the reservation's `(holder, currency)` and
+`(SystemAccountHolder(holder), currency)` balance pairs in sorted order →
+reservation row. Reserve, PostJournal / ExecuteTemplate and
+`LockForTemplates` (Capture, Exchange) already take idempotency → sorted
+balance, so a transaction that discharges a reservation and then posts a
+journal on the same pairs never inverts against a deposit, a Reserve or a
+second discharge, and the balance lock spans the expiry check through the
+charge (I-49's straddling-settlement paragraph).
+
+The full order is booking row / original-journal row → idempotency key →
+sorted balance pairs → reservation row. A host transaction that calls
+`Booker.Transition`, `ReverseJournal` or `ReverseJournalFraction` AFTER a
+discharge takes a row lock behind the balance locks, against paths that take
+that row first (Transition + `PostJournal(EventUID)`, pool-mode reversal).
+The library cannot reorder a lock the caller takes after the discharge
+returns, so this invariant covers library-composed paths and hosts that
+follow the documented order (`core.Reserver.Settle` doc comment,
+`docs/BREAKING.md`). A host that breaks the order gets a deadlock, reported as
+`core.ErrTransient`, not a mis-booking.
 
 **Why**: classic time-of-check / time-of-use bug. Two concurrent reserve calls
 can each read "balance is enough", then both insert reservations, leaving the
@@ -288,6 +320,8 @@ holder over-committed.
 **Enforced by**:
 - Advisory lock in `postgres.ReserverStore.Reserve` (acquired before balance read).
 - `SELECT ... FOR UPDATE` on the reservation row in `Settle` / `Release`.
+- `postgres.lockReservationOperation`, called by `Settle`, `SettlePartial`,
+  `FinalizeSettlement` and `Release` before that row lock.
 - Reservation FSM transition table, `core.ReservationStatus.CanTransitionTo`
   (`core/reserve.go`), rejects illegal moves.
 
@@ -297,6 +331,21 @@ holder over-committed.
   TOCTOU claim; mutation-tested against the advisory lock)
 - `core.TestReservationStatus_AllTransitions`
 - `core.TestReservationStatus_TerminalStatesAreSticky`
+- `postgres.TestReserver_SettleChargeVsDepositsLockOrder` — per reservation,
+  a `RunInTx{ Settle; charge }` and a `RunInTx{ Release; journal }` race on
+  the SAME reservation alongside a deposit on the same pair: exactly one of
+  Settle/Release wins (the other gets `core.ErrInvalidTransition`), nothing
+  dies as a deadlock victim (`core.ErrTransient`), and the final balance and
+  hold match the winners. Taking the balance locks first in Settle but not
+  in Release would invert the two.
+- `postgres.TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit`
+  — the documented composition order (Transition, then Settle + charge)
+  serializes behind a concurrent Transition + `PostJournal(EventUID)` on the
+  same booking without a deadlock victim.
+- `postgres.TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit`
+  and `postgres.TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal`
+  pin the boundary: the reverse order deadlocks deterministically, exactly
+  one side fails with `core.ErrTransient`, and nothing of it is committed.
 
 (`postgres.TestReserverStore_Reserve_Concurrent` was removed from this list
 in the 2026-09-02 audit's F-m1: 2 concurrent reserves that together stay
@@ -878,10 +927,29 @@ Go symbol this doc can hold it to):
 
 No journal is *written* behind a close line that was already active when the
 write happened: once a `period_closes` line is committed
-(latest-`created_at`-row-wins), no transaction can afterwards land a journal
+(the last-committed row -- highest `id` -- wins), no transaction can afterwards land a journal
 whose `effective_at` precedes it. Real-time balances
 (`checkpoint + delta`) are unaffected — the close line only gates *new
 writes*, it never rewrites or hides history.
+
+> Active-line selection corrected 2026-12-21 (race audit F2). The line used
+> to be the latest-`created_at` row, and `created_at` defaulted to `now()` --
+> the closing transaction's *start* time. A `ClosePeriod` composed into a
+> `RunInTx` that began before a concurrent close but committed after it
+> appended a line that never became active: the caller was told the period
+> was closed while the earlier line kept admitting backdated writes, and
+> `period_close_violations` judged against that same earlier line. Closes are
+> serialized end to end by the exclusive barrier (I-59), which is held until
+> COMMIT, so `id` -- assigned at INSERT inside the barrier -- is commit order;
+> `GetActivePeriodClose`, `ListPeriodCloses` and `PeriodCloseViolations` now
+> order by it. Migration 033 makes `created_at` default to
+> `clock_timestamp()` (display only) and drops the index that served the old
+> ordering. Rows written before the barrier existed can have ids out of
+> commit order, so 033 does not assume the switch is harmless: if the newest
+> row by the old ordering and the newest by `id` carry different
+> `close_before` values, it refuses (nothing applied) rather than move the
+> active line at deploy time; the operator appends the intended line first
+> (docs/RUNBOOK.md §22).
 
 > Wording corrected 2026-09-02. This section previously read "There is no
 > journal whose `effective_at` is earlier than the currently active
@@ -941,6 +1009,15 @@ concurrency pins live on I-59):
   effective date falls before the active close line is refused
 - `postgres.TestPeriodCloseStore_Reopen_LatestRowWins` — reopening is an append,
   latest row wins (full close-line history is retained)
+- `postgres.TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart` — a
+  close composed into a transaction that started before a concurrent close
+  but committed after it is the active line, heads the history, and refuses
+  a posting dated between the two lines
+- `postgres.TestMigration033_RefusesWhenActiveCloseLineWouldChange` /
+  `postgres.TestMigration033_AppliesWhenOrderingsAgreeOnTheLine` — the real
+  033 file refuses, with nothing applied, when the switch to id order would
+  move the active line, and applies once the operator's appended line is
+  newest under both orderings
 - `postgres.TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod`
   — correction-via-reversal lands in the open period
 - `postgres.TestPeriodClosesGuard_NoUpdateNoDelete` — the close log itself is
@@ -1754,7 +1831,7 @@ attacker with DB write access can set it to any value. Three things follow:
    checkpoint snapshot in memory could otherwise re-clobber the fix the
    moment its write lands), recomputes from entry 0, and unconditionally
    overwrites the checkpoint row (`RebuildBalanceCheckpoint`, which — unlike
-   `UpsertBalanceCheckpoint` — has no monotonic `last_entry_id` guard, because
+   the rollup worker's `UpdateBalanceCheckpoint` — has no monotonic `last_entry_id` guard, because
    that guard is exactly what makes an ordinary upsert unable to repair a
    checkpoint whose `last_entry_id` was tampered to look "ahead" of the true
    watermark). Detection (reconcile's `checkpoint_balance`,
@@ -1772,7 +1849,54 @@ attacker with DB write access can set it to any value. Three things follow:
    `ledger_block_mutation()` no-UPDATE/no-DELETE guard 018 put on
    `journals`/`journal_entries`) — a repair can never commit without leaving
    forensic evidence, and the evidence can never exist without the repair
-   having happened.
+   having happened. **A repair also cannot be undone by a rollup worker that
+   read the checkpoint before it.** Every checkpoint write bumps
+   `balance_checkpoints.version` (migration 034), and the rollup worker's
+   write applies only when the row still carries the version it read
+   (`service.CheckpointReadWriter.UpsertCheckpoint`'s `expectedVersion`;
+   `InsertBalanceCheckpoint` when it read no row, `UpdateBalanceCheckpoint`
+   otherwise). The pending-item precondition above cannot see a worker that
+   has already lost its queue item — a re-dirty, an expired lease, or
+   `ResetRollupClaim` hands the item to another worker while the first is
+   still running — so the version is what keeps that worker's
+   poisoned-base-plus-delta off the repaired row. A refused write is dropped,
+   not retried: the checkpoint is a cache, the delta keeps balances exact,
+   and the next rollup starts from the current row. That is what lets the
+   `checkpoint_rebuilds` row keep meaning "the checkpoint holds this value
+   now" rather than "it held it for a moment".
+
+   The version is assigned by the database, not by the queries: trigger
+   `balance_checkpoints_version` stamps every INSERT and UPDATE with the
+   next value of the table-wide `balance_checkpoint_version_seq`,
+   overriding anything the statement set. Two consequences the guarantee
+   depends on. (a) **No ABA.** A version is never issued twice, so a row
+   that is deleted and recreated cannot carry a version a stale worker read
+   before the delete. Deleting rows is not a runtime path anyway --
+   `ledger_app` holds SELECT, INSERT, UPDATE on this table and no DELETE
+   (001's grant sweep, pinned by
+   `postgres.TestGrantCoverage_EveryTableHasExpectedLedgerAppAndLedgerRoGrants`)
+   -- but the owner can, and migrations 016 and 022 did; with a per-row
+   counter either would have reopened F3 for any worker in flight. The
+   sequence makes "checkpoint rows are never deleted" unnecessary as a
+   premise rather than a rule someone must remember. (b) **Every writer
+   changes it**, including ones that do not know the column exists -- the
+   previous release's upsert during a rolling deploy, or a raw UPDATE -- so
+   a worker on this release that read the row before such a write is
+   refused. What the trigger cannot do is make the previous release's own
+   rollup write conditional: until no process of it is left, a repair can
+   still be undone by one of its workers, which is why RebuildCheckpoint
+   waits for the rollout to finish (docs/RUNBOOK.md §22).
+
+   > Gap closed 2026-12-21 (race audit F3). The rollup write was guarded
+   > only by `last_entry_id <`. `RebuildCheckpoint` stores the
+   > classification's own max entry id; the worker's watermark is the max
+   > over every classification of the `(holder, currency)`. A stalled worker
+   > that had read the poisoned row needed only one later posting to a
+   > sibling classification to clear the guard, and wrote 1101 over a
+   > repaired 102 while `checkpoint_rebuilds` recorded the repair as done.
+   > Aligning the two watermarks would not have closed it: after a rebuild,
+   > any later posting lifts a stale worker's watermark over whatever the
+   > rebuild wrote.
 3. **`system_rollups` and `balance_snapshots` must be checked against entries
    directly, never against checkpoints as an "independent" basis.**
    `SystemRollupService.RefreshSystemRollups` populates `system_rollups` via
@@ -1806,11 +1930,30 @@ effect of running reconcile.
   `RecomputeCheckpointFromEntries` and `RebuildBalanceCheckpoint`
   (`postgres/sql/queries/integrity_checkpoint.sql`,
   `postgres/sql/queries/checkpoints.sql`).
+- `balance_checkpoints.version` (migration `034`) + the conditional rollup
+  write: `postgres.RollupAdapter.UpsertCheckpoint` (`InsertBalanceCheckpoint`
+  / `UpdateBalanceCheckpoint` in `postgres/sql/queries/checkpoints.sql`),
+  called by `service.RollupService.ProcessBatch` with the version of the
+  base it read. The version itself comes from trigger
+  `balance_checkpoints_version` and `balance_checkpoint_version_seq`
+  (migration `034`) on every INSERT and UPDATE, `RebuildBalanceCheckpoint`
+  included.
 - `checkpoint_rebuilds` table (migration `050`) + `InsertCheckpointRebuildAudit`
   (`postgres/sql/queries/integrity_checkpoint.sql`), written atomically with
   `RebuildBalanceCheckpoint` inside the same transaction;
   `checkpoint_rebuilds_no_update` / `checkpoint_rebuilds_no_delete` triggers
   make the record itself tamper-evident.
+- `service.ReconciliationService.ReconcileAccount` (the per-account
+  comparison `runCheck2GlobalBalance` below calls for every pair) — compares
+  each checkpoint row with the entries up to *that row's own*
+  `last_entry_id`, handed to `SumEntriesByAccountClassification` rather than
+  re-read by it. Corrected 2026-12-21 (race audit F4): the sum used to join
+  `balance_checkpoints` again in a second statement, so a rollup advancing
+  the checkpoint between the two reads paired the old balance with the new
+  watermark and reported the not-yet-rolled-up delta as drift on a healthy
+  ledger. No shared snapshot is needed: within a pair, entry id order is
+  commit order (I-5), so every entry at or below a written watermark is
+  committed.
 - `service.FullReconciliationService.runCheck2GlobalBalance` (checkpoint
   vs. entries, per account) — persists its fleet-wide scan cursor and a
   `lap_dirty` flag in `reconcile_scan_cursors` (migration `043`) so a
@@ -1837,8 +1980,27 @@ effect of running reconcile.
 - `postgres.TestCheckpointIntegrity_RebuildCheckpoint_RecordsAuditRow` (the
   before/after balances and drift land in `checkpoint_rebuilds`, matching the
   injected poison amount)
+- `postgres.TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerCannotRepoison`
+  (a rollup worker reads the poisoned row and stalls, loses its claim, a
+  sibling classification gets a larger entry id, the checkpoint is rebuilt,
+  then the worker finishes: the repaired balance and the audit row's
+  `new_balance` still match the checkpoint) and its control
+  `postgres.TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerControl_SameClassOnly`
+- `postgres.TestRollupQueue_CheckpointUpsertIsMonotonic` (both guards on the
+  rollup write: a lower watermark and a superseded version are each refused)
+- `service.TestRollupService_DropsResultWhenCheckpointChangedSinceRead` (a
+  refused write leaves the item unmarked, is not counted as processed or as
+  a failure, and is reported through `core.Metrics.RollupWriteDropped`)
+- `postgres.TestBalanceCheckpointVersion_AssignedByTriggerForEveryWriter`
+  (the previous release's upsert, verbatim, changes the version and a new
+  worker holding the old one is refused; an explicit `SET version` is
+  overridden; a deleted-and-recreated row reissues none of the earlier
+  versions and every stale one is refused)
 - `postgres.TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly` (`UPDATE`
   and `DELETE` against `checkpoint_rebuilds` are both rejected)
+- `postgres.TestReconcileAccount_ConcurrentRollupIsNotDrift` (a rollup
+  batch runs between `ReconcileAccount`'s checkpoint read and its entry sum;
+  the account still reconciles)
 - `service.TestFullReconciliation_Check2ResumesAcrossRuns` (DB-backed: a
   3-pair fleet scanned 1 pair per run across 4 calls resumes correctly, and
   the run that completes the lap still reports `Passed=false` for a drift
@@ -5580,13 +5742,26 @@ refusing them would strand every expired `settling` reservation in
 earliest reading available in that transaction) so a row on the boundary is
 still counted as held; the settle path uses `clock_timestamp()` (the latest
 reading) so it refuses as early as possible. Each picks the corner that errs
-toward "the funds are still held". A residual window remains and is stated
-rather than implied away: a settlement transaction that passed its expiry
-check microseconds before `expires_at` can commit after a gated `Reserve`
-has already stopped counting the hold, because `Settle` takes only the
-reservation's row lock, not the `(holder, currency)` advisory lock the gate
-holds. Closing it entirely means putting the settle path under the balance
-lock too, which changes this store's lock ordering and was not done here.
+toward "the funds are still held".
+
+**Closed: the settlement that straddles `expires_at`** (2026-12-21 race
+audit F1; this paragraph previously recorded it as a residual window). The
+clock choice alone did not cover the time *between* `Settle`'s expiry check
+and the charge journal its caller posts afterwards: `Settle` used to take
+only the reservation's row lock, the `(holder, currency)` balance lock
+arriving only with the charge. A settlement that passed its check just
+before `expires_at` and charged just after it left a window in which a gated
+`Reserve` saw neither the hold (expired) nor the charge (uncommitted) and
+locked the same money again — reproduced with a 100 balance: a second 100
+reservation went through and `available` ended at -100. `Settle`,
+`SettlePartial`, `FinalizeSettlement` and `Release` now take the
+reservation's `(holder, currency)` and `(SystemAccountHolder(holder),
+currency)` balance locks before the row lock (I-4 states the order), so the
+expiry check and the charge sit inside one balance-lock span: the gated
+`Reserve` queues behind the settling transaction and, once it commits, sees
+the charge. The host composition `RunInTx{ Settle; post charge }` is safe
+without a preceding `LockForTemplates` as long as the charge touches only
+those two pairs.
 
 **Closed: signing the settlement record** (2026-09-03; this paragraph
 previously read "Not closed"). The alternative to the conservative rule is
@@ -5613,7 +5788,9 @@ with the SumUnexpiredReservationHolds query in
 no `Attestor`/`AuthVerifier` is configured; I-65 owns the other branch).
 The settle-side half is `postgres.ReserverStore.Settle` and
 `postgres.ReserverStore.SettlePartial`, both routed through
-`refuseExpiredSettlement` and the ReservationExpiredNow query;
+`postgres.lockReservationOperation` (balance locks held from before the
+expiry check to commit) and then `refuseExpiredSettlement` and the
+ReservationExpiredNow query;
 `postgres.ReserverStore.Release` and
 `postgres.ReserverStore.FinalizeSettlement` deliberately do not call it.
 Migration `025` adds `idx_reservations_account_currency_expiry`, the only
@@ -5680,6 +5857,15 @@ verified — and runs no second balance query.
   carve-out from the other side: an expired, partially-settled reservation
   must still be finalizable, because that is how `service.ExpirationService`
   winds one down.
+- `postgres.TestReserver_SettleStraddlingExpiryBlocksGatedReserve` (subtests
+  `settle`, `settle_partial`) — the straddling settlement: a transaction
+  settles a 2-second reservation of the holder's whole 100 before expiry,
+  the clock passes `expires_at`, a gated `Reserve` of 100 starts on another
+  connection, and only then is the charge posted and committed. The gated
+  `Reserve` must be observed waiting on an advisory lock in
+  `pg_stat_activity`, then fail with `core.ErrInsufficientBalance`, and
+  `available` must not go negative. Red before the fix (`blocked=false`,
+  the second reservation succeeded, `available=-100`).
 - `postgres.TestReserve_RequireVerifiedBalance_HoldRecomputedUnderLock` —
   the hold counterpart of `RechecksUnderLock`: a reservation committed by a
   second transaction while it holds the `(holder, currency)` advisory lock
@@ -6168,7 +6354,16 @@ depends on seeing "pending → confirmed" for on-chain deposits either lowers
 3. Violating a documented ordering constraint returns an error rather than
    logging one: `Worker.Subscribe` after `Run` is refused, because the
    `event_callback` loop's existence was decided at startup and the handler
-   would never be invoked.
+   would never be invoked. Since 2026-12-21 (race audit F-1/F-2/F-3) this
+   covers **every** configuration call, not only the first `Subscribe`:
+   each `Subscribe`, every `Set*` method and `AllowSilent` returns an error
+   wrapping `core.ErrInvalidInput` once `Run` has started, and changes
+   nothing. `Run` copies the configuration into locals under the same mutex
+   the setters take, so no job reads a field a setter can still write. The
+   same holds one layer down: `delivery.CallbackDeliverer` and
+   `delivery.LocalDispatcher` are safe for concurrent use, and
+   `(*ledger.Service).EnableOnchain` installs at most one instance
+   (CompareAndSwap; a racing second call gets `core.ErrConflict`).
 4. `(*ledger.Service).Worker` wires every job the library can wire on the
    consumer's behalf — partition management, the advisory-lock pool, the
    local event poller, the full reconciliation suite, and (when
@@ -6205,8 +6400,9 @@ table) and were fixed both times by deriving them mechanically.
 
 **Enforced by**: `service.Worker.Run`'s `core.IsNopLogger` refusal and
 `Worker.StartupReport` (`service/worker.go`); `core.IsNopLogger`
-(`core/logger.go`); `Worker.Subscribe`'s `running` check returning an error
-under the mutex that now guards `localDeliverer`; `(*Service).Worker`'s
+(`core/logger.go`); `Worker.Subscribe`'s and every setter's `running` check
+returning an error under the mutex that guards the Worker's configuration,
+and `Run`'s snapshot of it under that mutex; `(*Service).Worker`'s
 `s.tx` guard, its `SetFullReconciler` / `SetPartitionService` / `SetPool` /
 `SetLocalPoller` / `SetLogger` wiring, and `ledger.New`'s
 `eventStore.SetLogger`; `mergeWorkerConfig`'s field-driven fill over
@@ -6228,6 +6424,16 @@ carrying `onchain`; `Ping` routing through `DBTX()` (all `ledger.go`).
   lines that had no pin; the last asserts the suite's own per-check metric,
   not a wiring flag. Deleting any one line turns exactly one of them red.
 - `TestServiceWorker_SubscribeAfterRunIsAnError`.
+- `service.TestWorker_SubscribeAfterRun_RejectedEvenWithExistingSubscriber` /
+  `service.TestWorker_SetLocalPollerAfterRun_Rejected` /
+  `service.TestWorker_SettersAfterRun_Rejected` — with the job loops ticking
+  every millisecond, every late call is refused, changes nothing, and is
+  race-free under `-race` (the first two were reproduced with the race
+  detector before the fix); `service/delivery/concurrency_test.go` holds the
+  dispatcher-level counterparts.
+- `TestService_EnableOnchain_ConcurrentCallsInstallExactlyOne` — eight
+  racing `EnableOnchain` calls: exactly one instance, seven `ErrConflict`s,
+  and the top-level Service and a `RunInTx` clone both return the winner.
 - `TestService_EventStoreClaimLostWarningsReachTheInjectedLogger` /
   `TestServiceWorker_EventPollerClaimLostWarningsReachTheInjectedLogger` —
   both `EventStore` instances, the second end to end through a blocked
@@ -6664,10 +6870,11 @@ date) was never taken because nobody knew.
 
 **Known resolution limit of the check** (stated because a blind spot
 documented only in SQL will be read as unconditional): `journals.created_at`
-and `period_closes.created_at` both default to `now()`, which in PostgreSQL
-is the *transaction start* time. A writer whose transaction began before the
-close line's transaction but committed after it compares as "written before
-the close" and is not reported — precisely the TOCTOU the barrier closes,
+defaults to `now()`, which in PostgreSQL is the *transaction start* time;
+`period_closes.created_at` is `clock_timestamp()` at INSERT (migration 033),
+taken under the exclusive barrier. A writer whose transaction began before
+that moment but committed after it compares as "written before the close"
+and is not reported — precisely the TOCTOU the barrier closes,
 which the check therefore cannot independently confirm. Confirming it would
 need commit timestamps (`track_commit_timestamp`, off by default) or a
 per-journal record of the close line it was checked against. What the check

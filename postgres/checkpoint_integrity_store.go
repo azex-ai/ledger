@@ -106,7 +106,7 @@ func (s *CheckpointIntegrityStore) RebuildCheckpoint(ctx context.Context, holder
 	}
 
 	// Pool mode: own the transaction lifecycle.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: rebuild checkpoint: begin tx: %w", err)
 	}

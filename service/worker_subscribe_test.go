@@ -65,7 +65,7 @@ func TestWorker_Subscribe_HandlerReceivesEvent(t *testing.T) {
 
 	// Build a minimal worker.
 	worker := newMinimalWorker(engine)
-	worker.SetLocalPoller(poller)
+	require.NoError(t, worker.SetLocalPoller(poller))
 	var receivedUID atomic.Value
 	require.NoError(t, worker.Subscribe(func(_ context.Context, e core.Event) error {
 		receivedUID.Store(e.UID)
@@ -104,7 +104,7 @@ func TestWorker_Subscribe_HandlerErrorDoesNotBlockQueue(t *testing.T) {
 	var processedCount atomic.Int64
 
 	worker := newMinimalWorker(engine)
-	worker.SetLocalPoller(poller)
+	require.NoError(t, worker.SetLocalPoller(poller))
 	require.NoError(t, worker.Subscribe(func(_ context.Context, e core.Event) error {
 		processedCount.Add(1)
 		if e.UID == "evt-1" {
@@ -190,7 +190,9 @@ func newMinimalWorker(engine *core.Engine) *Worker {
 	// AllowSilent: this test builds a Worker with core.NewEngine's default
 	// (no-op) logger and asserts on behaviour rather than log lines, so the
 	// silence is deliberate -- Worker.Run otherwise refuses to start under it.
-	w.AllowSilent()
+	if err := w.AllowSilent(); err != nil {
+		panic(err) // a freshly built, never-run Worker cannot refuse
+	}
 	return w
 }
 
@@ -213,7 +215,7 @@ func TestWorker_PollerWithoutSubscribe_DoesNotDrainQueue(t *testing.T) {
 	}
 
 	worker := newMinimalWorker(engine)
-	worker.SetLocalPoller(poller)
+	require.NoError(t, worker.SetLocalPoller(poller))
 	// Deliberately no Subscribe call.
 	worker.config.EventDeliveryInterval = 5 * time.Millisecond
 
@@ -242,7 +244,7 @@ func TestWorker_SubscribeAfterPoller_UsesTheStoredPoller(t *testing.T) {
 	}
 
 	worker := newMinimalWorker(engine)
-	worker.SetLocalPoller(poller) // poller first...
+	require.NoError(t, worker.SetLocalPoller(poller)) // poller first...
 	var got atomic.Value
 	require.NoError(t, worker.Subscribe(func(_ context.Context, e core.Event) error { // ...dispatcher second
 		got.Store(e.UID)

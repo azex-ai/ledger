@@ -49,22 +49,22 @@ func TestRollupAdapter_AggregateCheckpointsByClassification_SumsAcrossHolders(t 
 
 	// Two DIFFERENT holders, same (currency, classification) -- must be
 	// summed into one aggregate row: 100 + 250 = 350.
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+	insertCheckpoint(t, adapter, service.BalanceCheckpoint{
 		AccountHolder: 60101, CurrencyID: currencyID, ClassificationID: classificationID,
 		Balance: decimal.NewFromInt(100), LastEntryID: 1, LastEntryAt: now,
-	}))
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+	})
+	insertCheckpoint(t, adapter, service.BalanceCheckpoint{
 		AccountHolder: 60102, CurrencyID: currencyID, ClassificationID: classificationID,
 		Balance: decimal.NewFromInt(250), LastEntryID: 1, LastEntryAt: now,
-	}))
+	})
 
 	// A third checkpoint for one of the same holders, but under a DIFFERENT
 	// currency -- must land in its own aggregate row and never bleed into
 	// the sum above.
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+	insertCheckpoint(t, adapter, service.BalanceCheckpoint{
 		AccountHolder: 60101, CurrencyID: otherCurrencyID, ClassificationID: classificationID,
 		Balance: decimal.NewFromInt(9_999), LastEntryID: 1, LastEntryAt: now,
-	}))
+	})
 
 	rollups, err := adapter.AggregateCheckpointsByClassification(ctx)
 	require.NoError(t, err)
@@ -87,4 +87,13 @@ func TestRollupAdapter_AggregateCheckpointsByClassification_SumsAcrossHolders(t 
 	require.NotNil(t, foundOther, "expected a SEPARATE aggregate row for the other currency")
 	assert.True(t, foundOther.TotalBalance.Equal(decimal.NewFromInt(9_999)),
 		"the other-currency checkpoint must not be folded into the first currency's sum, got %s", foundOther.TotalBalance)
+}
+
+// insertCheckpoint seeds a checkpoint row that does not exist yet, the way a
+// rollup worker's first write for a dimension does (expected version 0).
+func insertCheckpoint(t *testing.T, adapter *postgres.RollupAdapter, cp service.BalanceCheckpoint) {
+	t.Helper()
+	applied, err := adapter.UpsertCheckpoint(context.Background(), cp, 0)
+	require.NoError(t, err)
+	require.True(t, applied, "seeding a new checkpoint row must apply")
 }

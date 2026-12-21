@@ -91,7 +91,7 @@ func newRollupControlledWorker(t *testing.T, engine *core.Engine, queue RollupQu
 		SystemRollupInterval: time.Hour,
 	}
 	w := NewWorker(rollupSvc, expirationSvc, reconcileSvc, snapshotSvc, systemRollupSvc, config, engine)
-	w.AllowSilent()
+	require.NoError(t, w.AllowSilent())
 	return w
 }
 

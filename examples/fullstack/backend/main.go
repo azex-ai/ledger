@@ -145,11 +145,13 @@ func run() error {
 	// docs/audits/2026-08-25-financial-engineering/consumer-surface.md). A
 	// "complete assembly" example has to close it or it teaches the same gap
 	// it exists to prevent.
-	worker.SetEventDeliverer(delivery.NewWebhookDeliverer(
+	if err := worker.SetEventDeliverer(delivery.NewWebhookDeliverer(
 		postgres.NewEventStore(pool),             // implements delivery.EventPoller
 		postgres.NewWebhookSubscriberStore(pool), // implements delivery.SubscriberLister
 		core.NopLogger(), nil,                    // metrics nil defaults to a no-op inside NewWebhookDeliverer; logger does not, so it can't be nil
-	))
+	)); err != nil {
+		return fmt.Errorf("worker.SetEventDeliverer: %w", err)
+	}
 
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()

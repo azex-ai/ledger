@@ -45,12 +45,25 @@ func (q *Queries) AcquirePeriodReadBarrier(ctx context.Context) error {
 
 const getActivePeriodClose = `-- name: GetActivePeriodClose :one
 SELECT id, close_before, note, actor_id, created_at, uid FROM period_closes
-ORDER BY created_at DESC, id DESC
+ORDER BY id DESC
 LIMIT 1
 `
 
-// The active close line is the most recently created row. Returns
-// pgx.ErrNoRows when the period has never been closed.
+// The active close line is the most recently COMMITTED row, which is the
+// row with the highest id. Returns pgx.ErrNoRows when the period has never
+// been closed.
+//
+// id, not created_at (2026-12-21 race audit F2). Every close inserts under
+// the exclusive period-close barrier (TryAcquirePeriodCloseBarrier), a
+// transaction-scoped lock held until COMMIT, so closes are serialized end to
+// end: the next close cannot reach its INSERT -- where nextval() assigns the
+// id -- until the previous one has committed or rolled back. id order is
+// therefore commit order. created_at was the transaction START time (it
+// defaulted to now() until migration 033), so a ClosePeriod composed into a
+// RunInTx that began before a concurrent close but committed after it
+// appended a line that never became active: the operator was told the
+// period was closed while an earlier line kept accepting backdated writes.
+// created_at is display-only now.
 func (q *Queries) GetActivePeriodClose(ctx context.Context) (PeriodClose, error) {
 	row := q.db.QueryRow(ctx, getActivePeriodClose)
 	var i PeriodClose
@@ -78,7 +91,7 @@ type InsertPeriodCloseParams struct {
 	Uid         pgtype.UUID `json:"uid"`
 }
 
-// Append-only: latest-row-wins semantics come from ordering by created_at in
+// Append-only: latest-row-wins semantics come from ordering by id in
 // GetActivePeriodClose, not from any uniqueness constraint here.
 func (q *Queries) InsertPeriodClose(ctx context.Context, arg InsertPeriodCloseParams) (PeriodClose, error) {
 	row := q.db.QueryRow(ctx, insertPeriodClose,
@@ -101,10 +114,12 @@ func (q *Queries) InsertPeriodClose(ctx context.Context, arg InsertPeriodClosePa
 
 const listPeriodCloses = `-- name: ListPeriodCloses :many
 SELECT id, close_before, note, actor_id, created_at, uid FROM period_closes
-ORDER BY created_at DESC, id DESC
+ORDER BY id DESC
 LIMIT $1
 `
 
+// Most recently committed first, the same order GetActivePeriodClose picks
+// the active line by.
 func (q *Queries) ListPeriodCloses(ctx context.Context, limit int32) ([]PeriodClose, error) {
 	rows, err := q.db.Query(ctx, listPeriodCloses, limit)
 	if err != nil {
@@ -136,7 +151,7 @@ const periodCloseViolations = `-- name: PeriodCloseViolations :many
 WITH active AS (
     SELECT close_before, created_at
     FROM period_closes
-    ORDER BY created_at DESC, id DESC
+    ORDER BY id DESC
     LIMIT 1
 )
 SELECT j.uid, j.effective_at, j.created_at, a.close_before, a.created_at AS closed_at
@@ -166,11 +181,12 @@ type PeriodCloseViolationsRow struct {
 // became active is evidence the barrier (or the gate) failed.
 //
 // Resolution limit, stated because it would otherwise be assumed away:
-// journals.created_at and period_closes.created_at both default to now(),
-// which in PostgreSQL is the *transaction start* time, not the commit time.
-// A writer whose transaction started before the close line's transaction but
-// committed after it therefore compares as "written before the close" and is
-// not reported. That is exactly the TOCTOU shape the barrier itself closes,
+// journals.created_at defaults to now(), which in PostgreSQL is the
+// *transaction start* time, not the commit time; period_closes.created_at
+// is clock_timestamp() at INSERT (migration 033), taken under the exclusive
+// barrier, so it is the moment the close stopped admitting writers. A writer
+// whose transaction started before that moment but committed after it
+// therefore compares as "written before the close" and is not reported. That is exactly the TOCTOU shape the barrier itself closes,
 // and this check cannot independently confirm it -- doing so would need
 // either commit timestamps (track_commit_timestamp, off by default) or a
 // per-journal record of the close line it was checked against. What this

@@ -452,7 +452,7 @@ func (s *LedgerStore) PostAuthorized(ctx context.Context, authorized core.Author
 
 	// Pool mode: own the transaction lifecycle. No Attestor call happens
 	// here either -- authorized already carries whatever Authorize decided.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: post authorized: begin tx: %w", err)
 	}
@@ -535,7 +535,7 @@ func (s *LedgerStore) PostJournal(ctx context.Context, input core.JournalInput) 
 		return nil, err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		err = fmt.Errorf("postgres: post journal: begin tx: %w", err)
@@ -650,7 +650,7 @@ func (s *LedgerStore) ExecuteTemplateBatch(ctx context.Context, requests []core.
 
 	// Own the transaction lifecycle. No Attestor call happens from here on --
 	// every auths[i] was already decided above.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: execute template batch: begin tx: %w", err)
 	}
@@ -849,7 +849,7 @@ func (s *LedgerStore) ReverseJournal(ctx context.Context, journalUID string, rea
 		preAuth = &authorized
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: reverse journal: begin tx: %w", err)
 	}
@@ -1293,14 +1293,27 @@ func (s *LedgerStore) postJournalWithQueries(ctx context.Context, q *sqlcgen.Que
 		AuthKeyID:      auth.keyID,
 		AuthStatus:     string(auth.status),
 	})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
+		// ON CONFLICT (idempotency_key) DO NOTHING fired: a writer that
+		// bypassed the idempotency advisory lock committed this key after the
+		// locked recheck above. The transaction is still usable (no 23505 was
+		// raised), so resolve the key exactly as the recheck would have.
 		existing, lookupErr := q.GetJournalByIdempotencyKey(ctx, input.IdempotencyKey)
 		if lookupErr == nil {
 			return s.ensureJournalMatchesInput(ctx, q, existing, input)
 		}
-		if !errors.Is(lookupErr, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("postgres: post journal: insert journal: %w (idempotency recheck: %v)", normalizeStoreError(err), lookupErr)
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			// Defensive: under READ COMMITTED (which acquireBalanceLocks
+			// enforces above) a statement issued after the conflicting
+			// commit sees it. If it ever does not, the key is taken and the
+			// payload cannot be compared: ErrConflict, the same answer a
+			// visible key with a different payload gets, and the same error
+			// reserveWithQueries returns from its matching branch.
+			return nil, fmt.Errorf("postgres: post journal: idempotency key %q was committed concurrently and is not visible to this transaction: %w", input.IdempotencyKey, core.ErrConflict)
 		}
+		return nil, fmt.Errorf("postgres: post journal: idempotency recheck after insert conflict: %w", lookupErr)
+	}
+	if err != nil {
 		return nil, wrapStoreError("postgres: post journal: insert journal", err)
 	}
 
