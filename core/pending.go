@@ -37,8 +37,10 @@ type PendingBalanceWriter interface {
 // pending classification for longer than the supplied threshold.
 //
 // Implementations should process a bounded batch per call (e.g. 1 000 rows)
-// and be safe to call concurrently — each cancellation uses its own idempotency
-// key derived from the originating journal ID.
+// and be safe to call concurrently. They must release only pending money
+// older than the threshold — never a deposit still inside it — and must be
+// able to sweep the same (holder, currency) again after an earlier expiry
+// (I-72). The returned count is the releases the call posted.
 type PendingTimeoutSweeper interface {
 	ExpirePendingOlderThan(ctx context.Context, threshold time.Duration) (int, error)
 }
