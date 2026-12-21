@@ -5,7 +5,7 @@ SELECT * FROM chain_cursors WHERE chain_id = $1;
 -- Upsert: first call for a chain initializes the row, subsequent calls
 -- advance it. Monotonicity (last_scanned_block only ever moves forward) is
 -- enforced HERE, by the WHERE clause below -- the same shape
--- UpsertBalanceCheckpoint (checkpoints.sql) already uses.
+-- UpdateBalanceCheckpoint (checkpoints.sql) already uses.
 --
 -- It used to say monotonicity was "an orchestration-layer invariant
 -- (service/)", and service/ did not implement it (concurrency.md B-m7): with

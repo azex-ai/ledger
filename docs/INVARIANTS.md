@@ -927,10 +927,29 @@ Go symbol this doc can hold it to):
 
 No journal is *written* behind a close line that was already active when the
 write happened: once a `period_closes` line is committed
-(latest-`created_at`-row-wins), no transaction can afterwards land a journal
+(the last-committed row -- highest `id` -- wins), no transaction can afterwards land a journal
 whose `effective_at` precedes it. Real-time balances
 (`checkpoint + delta`) are unaffected — the close line only gates *new
 writes*, it never rewrites or hides history.
+
+> Active-line selection corrected 2026-12-21 (race audit F2). The line used
+> to be the latest-`created_at` row, and `created_at` defaulted to `now()` --
+> the closing transaction's *start* time. A `ClosePeriod` composed into a
+> `RunInTx` that began before a concurrent close but committed after it
+> appended a line that never became active: the caller was told the period
+> was closed while the earlier line kept admitting backdated writes, and
+> `period_close_violations` judged against that same earlier line. Closes are
+> serialized end to end by the exclusive barrier (I-59), which is held until
+> COMMIT, so `id` -- assigned at INSERT inside the barrier -- is commit order;
+> `GetActivePeriodClose`, `ListPeriodCloses` and `PeriodCloseViolations` now
+> order by it. Migration 033 makes `created_at` default to
+> `clock_timestamp()` (display only) and drops the index that served the old
+> ordering. Rows written before the barrier existed can have ids out of
+> commit order, so 033 does not assume the switch is harmless: if the newest
+> row by the old ordering and the newest by `id` carry different
+> `close_before` values, it refuses (nothing applied) rather than move the
+> active line at deploy time; the operator appends the intended line first
+> (docs/RUNBOOK.md §22).
 
 > Wording corrected 2026-09-02. This section previously read "There is no
 > journal whose `effective_at` is earlier than the currently active
@@ -990,6 +1009,15 @@ concurrency pins live on I-59):
   effective date falls before the active close line is refused
 - `postgres.TestPeriodCloseStore_Reopen_LatestRowWins` — reopening is an append,
   latest row wins (full close-line history is retained)
+- `postgres.TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart` — a
+  close composed into a transaction that started before a concurrent close
+  but committed after it is the active line, heads the history, and refuses
+  a posting dated between the two lines
+- `postgres.TestMigration033_RefusesWhenActiveCloseLineWouldChange` /
+  `postgres.TestMigration033_AppliesWhenOrderingsAgreeOnTheLine` — the real
+  033 file refuses, with nothing applied, when the switch to id order would
+  move the active line, and applies once the operator's appended line is
+  newest under both orderings
 - `postgres.TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod`
   — correction-via-reversal lands in the open period
 - `postgres.TestPeriodClosesGuard_NoUpdateNoDelete` — the close log itself is
@@ -1803,7 +1831,7 @@ attacker with DB write access can set it to any value. Three things follow:
    checkpoint snapshot in memory could otherwise re-clobber the fix the
    moment its write lands), recomputes from entry 0, and unconditionally
    overwrites the checkpoint row (`RebuildBalanceCheckpoint`, which — unlike
-   `UpsertBalanceCheckpoint` — has no monotonic `last_entry_id` guard, because
+   the rollup worker's `UpdateBalanceCheckpoint` — has no monotonic `last_entry_id` guard, because
    that guard is exactly what makes an ordinary upsert unable to repair a
    checkpoint whose `last_entry_id` was tampered to look "ahead" of the true
    watermark). Detection (reconcile's `checkpoint_balance`,
@@ -1821,7 +1849,54 @@ attacker with DB write access can set it to any value. Three things follow:
    `ledger_block_mutation()` no-UPDATE/no-DELETE guard 018 put on
    `journals`/`journal_entries`) — a repair can never commit without leaving
    forensic evidence, and the evidence can never exist without the repair
-   having happened.
+   having happened. **A repair also cannot be undone by a rollup worker that
+   read the checkpoint before it.** Every checkpoint write bumps
+   `balance_checkpoints.version` (migration 034), and the rollup worker's
+   write applies only when the row still carries the version it read
+   (`service.CheckpointReadWriter.UpsertCheckpoint`'s `expectedVersion`;
+   `InsertBalanceCheckpoint` when it read no row, `UpdateBalanceCheckpoint`
+   otherwise). The pending-item precondition above cannot see a worker that
+   has already lost its queue item — a re-dirty, an expired lease, or
+   `ResetRollupClaim` hands the item to another worker while the first is
+   still running — so the version is what keeps that worker's
+   poisoned-base-plus-delta off the repaired row. A refused write is dropped,
+   not retried: the checkpoint is a cache, the delta keeps balances exact,
+   and the next rollup starts from the current row. That is what lets the
+   `checkpoint_rebuilds` row keep meaning "the checkpoint holds this value
+   now" rather than "it held it for a moment".
+
+   The version is assigned by the database, not by the queries: trigger
+   `balance_checkpoints_version` stamps every INSERT and UPDATE with the
+   next value of the table-wide `balance_checkpoint_version_seq`,
+   overriding anything the statement set. Two consequences the guarantee
+   depends on. (a) **No ABA.** A version is never issued twice, so a row
+   that is deleted and recreated cannot carry a version a stale worker read
+   before the delete. Deleting rows is not a runtime path anyway --
+   `ledger_app` holds SELECT, INSERT, UPDATE on this table and no DELETE
+   (001's grant sweep, pinned by
+   `postgres.TestGrantCoverage_EveryTableHasExpectedLedgerAppAndLedgerRoGrants`)
+   -- but the owner can, and migrations 016 and 022 did; with a per-row
+   counter either would have reopened F3 for any worker in flight. The
+   sequence makes "checkpoint rows are never deleted" unnecessary as a
+   premise rather than a rule someone must remember. (b) **Every writer
+   changes it**, including ones that do not know the column exists -- the
+   previous release's upsert during a rolling deploy, or a raw UPDATE -- so
+   a worker on this release that read the row before such a write is
+   refused. What the trigger cannot do is make the previous release's own
+   rollup write conditional: until no process of it is left, a repair can
+   still be undone by one of its workers, which is why RebuildCheckpoint
+   waits for the rollout to finish (docs/RUNBOOK.md §22).
+
+   > Gap closed 2026-12-21 (race audit F3). The rollup write was guarded
+   > only by `last_entry_id <`. `RebuildCheckpoint` stores the
+   > classification's own max entry id; the worker's watermark is the max
+   > over every classification of the `(holder, currency)`. A stalled worker
+   > that had read the poisoned row needed only one later posting to a
+   > sibling classification to clear the guard, and wrote 1101 over a
+   > repaired 102 while `checkpoint_rebuilds` recorded the repair as done.
+   > Aligning the two watermarks would not have closed it: after a rebuild,
+   > any later posting lifts a stale worker's watermark over whatever the
+   > rebuild wrote.
 3. **`system_rollups` and `balance_snapshots` must be checked against entries
    directly, never against checkpoints as an "independent" basis.**
    `SystemRollupService.RefreshSystemRollups` populates `system_rollups` via
@@ -1855,11 +1930,30 @@ effect of running reconcile.
   `RecomputeCheckpointFromEntries` and `RebuildBalanceCheckpoint`
   (`postgres/sql/queries/integrity_checkpoint.sql`,
   `postgres/sql/queries/checkpoints.sql`).
+- `balance_checkpoints.version` (migration `034`) + the conditional rollup
+  write: `postgres.RollupAdapter.UpsertCheckpoint` (`InsertBalanceCheckpoint`
+  / `UpdateBalanceCheckpoint` in `postgres/sql/queries/checkpoints.sql`),
+  called by `service.RollupService.ProcessBatch` with the version of the
+  base it read. The version itself comes from trigger
+  `balance_checkpoints_version` and `balance_checkpoint_version_seq`
+  (migration `034`) on every INSERT and UPDATE, `RebuildBalanceCheckpoint`
+  included.
 - `checkpoint_rebuilds` table (migration `050`) + `InsertCheckpointRebuildAudit`
   (`postgres/sql/queries/integrity_checkpoint.sql`), written atomically with
   `RebuildBalanceCheckpoint` inside the same transaction;
   `checkpoint_rebuilds_no_update` / `checkpoint_rebuilds_no_delete` triggers
   make the record itself tamper-evident.
+- `service.ReconciliationService.ReconcileAccount` (the per-account
+  comparison `runCheck2GlobalBalance` below calls for every pair) — compares
+  each checkpoint row with the entries up to *that row's own*
+  `last_entry_id`, handed to `SumEntriesByAccountClassification` rather than
+  re-read by it. Corrected 2026-12-21 (race audit F4): the sum used to join
+  `balance_checkpoints` again in a second statement, so a rollup advancing
+  the checkpoint between the two reads paired the old balance with the new
+  watermark and reported the not-yet-rolled-up delta as drift on a healthy
+  ledger. No shared snapshot is needed: within a pair, entry id order is
+  commit order (I-5), so every entry at or below a written watermark is
+  committed.
 - `service.FullReconciliationService.runCheck2GlobalBalance` (checkpoint
   vs. entries, per account) — persists its fleet-wide scan cursor and a
   `lap_dirty` flag in `reconcile_scan_cursors` (migration `043`) so a
@@ -1886,8 +1980,27 @@ effect of running reconcile.
 - `postgres.TestCheckpointIntegrity_RebuildCheckpoint_RecordsAuditRow` (the
   before/after balances and drift land in `checkpoint_rebuilds`, matching the
   injected poison amount)
+- `postgres.TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerCannotRepoison`
+  (a rollup worker reads the poisoned row and stalls, loses its claim, a
+  sibling classification gets a larger entry id, the checkpoint is rebuilt,
+  then the worker finishes: the repaired balance and the audit row's
+  `new_balance` still match the checkpoint) and its control
+  `postgres.TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerControl_SameClassOnly`
+- `postgres.TestRollupQueue_CheckpointUpsertIsMonotonic` (both guards on the
+  rollup write: a lower watermark and a superseded version are each refused)
+- `service.TestRollupService_DropsResultWhenCheckpointChangedSinceRead` (a
+  refused write leaves the item unmarked, is not counted as processed or as
+  a failure, and is reported through `core.Metrics.RollupWriteDropped`)
+- `postgres.TestBalanceCheckpointVersion_AssignedByTriggerForEveryWriter`
+  (the previous release's upsert, verbatim, changes the version and a new
+  worker holding the old one is refused; an explicit `SET version` is
+  overridden; a deleted-and-recreated row reissues none of the earlier
+  versions and every stale one is refused)
 - `postgres.TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly` (`UPDATE`
   and `DELETE` against `checkpoint_rebuilds` are both rejected)
+- `postgres.TestReconcileAccount_ConcurrentRollupIsNotDrift` (a rollup
+  batch runs between `ReconcileAccount`'s checkpoint read and its entry sum;
+  the account still reconciles)
 - `service.TestFullReconciliation_Check2ResumesAcrossRuns` (DB-backed: a
   3-pair fleet scanned 1 pair per run across 4 calls resumes correctly, and
   the run that completes the lap still reports `Passed=false` for a drift
@@ -6757,10 +6870,11 @@ date) was never taken because nobody knew.
 
 **Known resolution limit of the check** (stated because a blind spot
 documented only in SQL will be read as unconditional): `journals.created_at`
-and `period_closes.created_at` both default to `now()`, which in PostgreSQL
-is the *transaction start* time. A writer whose transaction began before the
-close line's transaction but committed after it compares as "written before
-the close" and is not reported — precisely the TOCTOU the barrier closes,
+defaults to `now()`, which in PostgreSQL is the *transaction start* time;
+`period_closes.created_at` is `clock_timestamp()` at INSERT (migration 033),
+taken under the exclusive barrier. A writer whose transaction began before
+that moment but committed after it compares as "written before the close"
+and is not reported — precisely the TOCTOU the barrier closes,
 which the check therefore cannot independently confirm. Confirming it would
 need commit timestamps (`track_commit_timestamp`, off by default) or a
 per-journal record of the close line it was checked against. What the check

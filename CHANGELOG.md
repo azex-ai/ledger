@@ -29,6 +29,16 @@ below note which artifact a change affects.
   return `error` and refuse once `Run` has started; every `Subscribe` after
   `Run` is refused, not only the first. `EnableOnchain`'s second call wraps
   `core.ErrConflict`. See [upgrade notes](docs/BREAKING.md).
+- Run migrations 033 and 034. The active period-close line is the close that
+  committed last (highest `id`), not the newest `created_at`; check the
+  read-only query in RUNBOOK §22 before deploying 033. Checkpoint writes are
+  conditional on the version the writer read: `UpsertCheckpoint` takes an
+  `expectedVersion` and returns whether it wrote, and
+  `SumEntriesByAccountClassification` takes the per-classification
+  watermarks. `core.Metrics` gains `RollupWriteDropped()`, counting rollup
+  writes refused because the checkpoint changed since it was read. Do not run
+  `RebuildCheckpoint` while the previous release is still running. See
+  [upgrade notes](docs/BREAKING.md).
 
 ### Fixed
 

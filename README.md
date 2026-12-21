@@ -802,7 +802,7 @@ alert on a stalled job with it). Cardinality is bounded by design:
 integers.
 
 For OpenTelemetry, DataDog, or any other backend, write a thin adapter
-against `core.Metrics` (45 methods, one per emitted signal -- see its own
+against `core.Metrics` (46 methods, one per emitted signal -- see its own
 doc comment in [`core/metrics.go`](core/metrics.go) for the full list and
 the embed-`core.NoopMetrics`-and-override-a-few pattern).
 
