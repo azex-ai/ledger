@@ -88,11 +88,14 @@ type Worker struct {
 	snapshot       *SnapshotService
 	systemRollup   *SystemRollupService
 	eventDeliverer EventBatchProcessor // nil = skip webhook delivery (library mode)
-	// mu guards localDeliverer, which Subscribe writes and Run reads. running
-	// being atomic never protected the field it exists to talk about: the
-	// documented "Subscribe before Run" ordering makes a violation a genuine
-	// data race under -race, not merely a subscription that quietly does
-	// nothing (consumer-surface handoff to concurrency, 2026-09-02).
+	// mu guards every field a Set* method, AllowSilent or Subscribe writes,
+	// and the transition of running to true. Run takes it once, flips
+	// running and copies the configuration into locals that its job closures
+	// capture, so no job ever re-reads a field after Run starts; every setter
+	// takes it and refuses once running is set. Before 2026-12-21 only
+	// localDeliverer was guarded, and the job closures re-read
+	// eventDeliverer / fullReconcile / partition / attestation on every tick
+	// -- so a Set* after Run was a data race (2026-12-21 race audit F-3).
 	mu             sync.Mutex
 	localDeliverer *delivery.LocalDispatcher
 	// localPoller is held separately from localDeliverer so that wiring a
@@ -117,11 +120,10 @@ type Worker struct {
 	// allowSilent opts out of Run's refusal to start under core.NopLogger --
 	// see AllowSilent.
 	allowSilent bool
-	// running is set by Run and never cleared: Run reads localDeliverer once
-	// at startup to decide whether the event_callback loop exists at all, so
-	// a first Subscribe after Run registers a handler nothing will ever
-	// invoke. Subscribe uses this to make that mistake loud instead of
-	// silent.
+	// running is set by Run (under mu) and never cleared. Every Set* method,
+	// AllowSilent and Subscribe return an error once it is set: Run has
+	// already captured the configuration, so a later change would either
+	// race the running jobs or silently do nothing.
 	running atomic.Bool
 }
 
@@ -147,10 +149,36 @@ func NewWorker(
 	}
 }
 
+// errConfigureAfterRun is wrapped by every Set* / AllowSilent / Subscribe
+// refusal once Run has started.
+func errConfigureAfterRun(method string) error {
+	return fmt.Errorf("service: worker: %s called after Run: Run captures the worker's configuration once at startup, "+
+		"so a change now would either race the running jobs or never take effect -- configure the worker before starting it: %w",
+		method, core.ErrInvalidInput)
+}
+
+// configure applies set under w.mu, unless Run has already started, in which
+// case it changes nothing and returns an error wrapping core.ErrInvalidInput.
+func (w *Worker) configure(method string, set func()) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.running.Load() {
+		return errConfigureAfterRun(method)
+	}
+	set()
+	return nil
+}
+
+// ORDERING (every Set* method below, AllowSilent and Subscribe): call them
+// before Run. Once Run has started they change nothing and return an error
+// wrapping core.ErrInvalidInput -- Run reads the configuration exactly once,
+// at startup.
+
 // SetEventDeliverer sets an optional event batch processor for webhook delivery.
 // If not set, event delivery is skipped (library mode uses sync callbacks instead).
-func (w *Worker) SetEventDeliverer(d EventBatchProcessor) {
-	w.eventDeliverer = d
+// Must be called before Run; returns an error afterwards.
+func (w *Worker) SetEventDeliverer(d EventBatchProcessor) error {
+	return w.configure("SetEventDeliverer", func() { w.eventDeliverer = d })
 }
 
 // SetFullReconciler registers a core.FullReconciler to run the full
@@ -158,18 +186,19 @@ func (w *Worker) SetEventDeliverer(d EventBatchProcessor) {
 // is skipped entirely — the lightweight CheckAccountingEquation job (see
 // ReconcileInterval) still runs regardless. Typically built via
 // (*ledger.Service).FullReconciler and wired in by the service-mode entry
-// point, mirroring SetEventDeliverer.
-func (w *Worker) SetFullReconciler(fr core.FullReconciler) {
-	w.fullReconcile = fr
+// point, mirroring SetEventDeliverer. Must be called before Run; returns an
+// error afterwards.
+func (w *Worker) SetFullReconciler(fr core.FullReconciler) error {
+	return w.configure("SetFullReconciler", func() { w.fullReconcile = fr })
 }
 
 // SetPartitionService registers the journal_entries partition manager so the
 // worker keeps the monthly partition horizon ahead of the clock
 // (PartitionInterval / PartitionMonthsAhead). If not set, the job is
 // skipped — sensible for tests and for deployments that manage partitions
-// externally.
-func (w *Worker) SetPartitionService(p *PartitionService) {
-	w.partition = p
+// externally. Must be called before Run; returns an error afterwards.
+func (w *Worker) SetPartitionService(p *PartitionService) error {
+	return w.configure("SetPartitionService", func() { w.partition = p })
 }
 
 // SetAttestor registers the P6 batch attestation service to run on
@@ -182,9 +211,12 @@ func (w *Worker) SetPartitionService(p *PartitionService) {
 // the Service was constructed WithAttestor, so most callers never need to
 // call it directly. Call it yourself only to override that default -- e.g.
 // to supply a real core.Anchor for external publication -- in which case
-// your call after Worker() returns simply replaces the auto-wired one.
-func (w *Worker) SetAttestor(a *AttestationService) {
-	w.attestation = a
+// your call, made after Worker() returns and BEFORE Run, replaces the
+// auto-wired one. The anchor cannot be swapped on a running Worker: once Run
+// has started this returns an error and changes nothing (Run captured the
+// attestation service at startup).
+func (w *Worker) SetAttestor(a *AttestationService) error {
+	return w.configure("SetAttestor", func() { w.attestation = a })
 }
 
 // SetPool attaches a *pgxpool.Pool used for pg_try_advisory_lock-based leader
@@ -193,9 +225,10 @@ func (w *Worker) SetAttestor(a *AttestationService) {
 // this comment used to name). When nil (the default), NewLockedJob leaves its
 // locker nil and all six run on every pod — safe for single-replica
 // deployments, silently fail-open for everything else, which is why
-// StartupReport surfaces it as LeaderElection.
-func (w *Worker) SetPool(pool *pgxpool.Pool) {
-	w.pool = pool
+// StartupReport surfaces it as LeaderElection. Must be called before Run;
+// returns an error afterwards.
+func (w *Worker) SetPool(pool *pgxpool.Pool) error {
+	return w.configure("SetPool", func() { w.pool = pool })
 }
 
 // SetAuthVerifier records the core.AuthVerifier this deployment verifies
@@ -208,9 +241,10 @@ func (w *Worker) SetPool(pool *pgxpool.Pool) {
 // 2026-09-02 adversarial re-review (w3-review/money-path.md M-6).
 //
 // ledger.Service.Worker calls this for you, with whatever WithAttestor was
-// given (nil included).
-func (w *Worker) SetAuthVerifier(v core.AuthVerifier) {
-	w.authVerifier = v
+// given (nil included). Must be called before Run; returns an error
+// afterwards.
+func (w *Worker) SetAuthVerifier(v core.AuthVerifier) error {
+	return w.configure("SetAuthVerifier", func() { w.authVerifier = v })
 }
 
 // SetRuntimeRoleWarning records that this Worker's connection does not
@@ -228,9 +262,10 @@ func (w *Worker) SetAuthVerifier(v core.AuthVerifier) {
 // it: there is no DBTX() to check against without a caller deciding what
 // "this connection" even means for their own composition (2026-09 consumer
 // audit F-C1: every other degraded mode this Worker can be in gets a
-// warning here, and this was the one gap that did not).
-func (w *Worker) SetRuntimeRoleWarning(err error) {
-	w.runtimeRoleWarning = err
+// warning here, and this was the one gap that did not). Must be called
+// before Run; returns an error afterwards.
+func (w *Worker) SetRuntimeRoleWarning(err error) error {
+	return w.configure("SetRuntimeRoleWarning", func() { w.runtimeRoleWarning = err })
 }
 
 // AllowSilent opts this Worker out of Run's refusal to start when its logger
@@ -239,9 +274,10 @@ func (w *Worker) SetRuntimeRoleWarning(err error) {
 // something other than logs, or a deployment that reads the StartupReport
 // programmatically instead.
 //
-// ledger.WithSilentWorker is the facade-level way to reach this.
-func (w *Worker) AllowSilent() {
-	w.allowSilent = true
+// ledger.WithSilentWorker is the facade-level way to reach this. Must be
+// called before Run; returns an error afterwards.
+func (w *Worker) AllowSilent() error {
+	return w.configure("AllowSilent", func() { w.allowSilent = true })
 }
 
 // Subscribe registers an in-process handler that receives every emitted event.
@@ -259,22 +295,23 @@ func (w *Worker) AllowSilent() {
 // using the poller already set by SetLocalPoller. ledger.Service.Worker sets
 // one, so a library consumer does not have to.
 //
-// ORDERING: the first Subscribe must happen BEFORE Run, and Subscribe
-// returns an error when it does not. Run reads localDeliverer once at startup
-// to decide whether the event_callback loop exists at all — a first Subscribe
-// after Run registers a handler that nothing will ever invoke, and events
-// simply stay pending. This used to be an Error log line only; under the
-// library's default core.NopLogger that line went nowhere, so the wiring bug
-// it was meant to report was invisible (working-agreements.md §3: a
-// diagnostic delivered over a channel that is off by default is not a
-// diagnostic). The handler is not registered when this returns an error.
+// ORDERING: every Subscribe must happen BEFORE Run, and Subscribe returns
+// an error wrapping core.ErrInvalidInput when it does not -- the first one
+// and every later one alike. Run reads localDeliverer once at startup to
+// decide whether the event_callback loop exists at all, so a first Subscribe
+// after Run would register a handler nothing ever invokes. A second one used
+// to be accepted, appending to the handler list the running loop was
+// iterating with no lock in common (a data race the race detector reproduced,
+// 2026-12-21 race audit F-1), and a handler that missed a tick could see its
+// events marked delivered without ever being called. The handler is not
+// registered when this returns an error.
 func (w *Worker) Subscribe(handler func(context.Context, core.Event) error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.running.Load() {
+		return fmt.Errorf("service: worker: Subscribe called after Run: the set of in-process handlers is fixed when Run starts, so this handler would miss events (or never be invoked at all) -- subscribe before starting the worker: %w", core.ErrInvalidInput)
+	}
 	if w.localDeliverer == nil {
-		if w.running.Load() {
-			return fmt.Errorf("service: worker: Subscribe called after Run: the event_callback loop was never started, so this handler would never be invoked and events would stay pending forever -- subscribe before starting the worker: %w", core.ErrInvalidInput)
-		}
 		w.localDeliverer = delivery.NewLocalDispatcher(w.localPoller, w.logger, w.metrics)
 	}
 	w.localDeliverer.OnEvent(handler)
@@ -287,13 +324,18 @@ func (w *Worker) Subscribe(handler func(context.Context, core.Event) error) erro
 // loop marks every event it polls as delivered, which would silently drain
 // the queue webhook delivery reads from. The dispatcher is created by
 // Subscribe, which is the point at which a handler exists to receive events.
-func (w *Worker) SetLocalPoller(poller delivery.EventPoller) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.localPoller = poller
-	if w.localDeliverer != nil {
-		w.localDeliverer.SetPoller(poller)
-	}
+//
+// Must be called before Run; returns an error wrapping core.ErrInvalidInput
+// afterwards and changes nothing. Swapping the poller under the running
+// event_callback loop raced ProcessBatch's reads of it (2026-12-21 race
+// audit F-2).
+func (w *Worker) SetLocalPoller(poller delivery.EventPoller) error {
+	return w.configure("SetLocalPoller", func() {
+		w.localPoller = poller
+		if w.localDeliverer != nil {
+			w.localDeliverer.SetPoller(poller)
+		}
+	})
 }
 
 // StartupReport is the machine-readable form of what Run logs at startup:
@@ -356,13 +398,16 @@ type StartupReport struct {
 // Safe to call before Run; Run calls it itself and logs the result.
 func (w *Worker) StartupReport() StartupReport {
 	w.mu.Lock()
-	localDeliverer := w.localDeliverer
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	return w.startupReportLocked()
+}
 
+// startupReportLocked is StartupReport's body. The caller holds w.mu.
+func (w *Worker) startupReportLocked() StartupReport {
 	r := StartupReport{
 		FullReconcile:              w.fullReconcile != nil,
 		EventDeliveryWebhook:       w.eventDeliverer != nil,
-		EventDeliveryLocalCallback: localDeliverer != nil,
+		EventDeliveryLocalCallback: w.localDeliverer != nil,
 		Attestation:                w.attestation != nil,
 		AttestationAnchor:          w.attestation != nil && w.attestation.anchor != nil,
 		AttestationAnchorType:      attestationAnchorTypeName(w),
@@ -407,7 +452,7 @@ func (w *Worker) StartupReport() StartupReport {
 }
 
 // attestationAnchorTypeName reports the configured anchor's Go type, or ""
-// when no anchor is configured.
+// when no anchor is configured. The caller holds w.mu.
 func attestationAnchorTypeName(w *Worker) string {
 	if w.attestation == nil || w.attestation.anchor == nil {
 		return ""
@@ -501,8 +546,13 @@ const noLeaderElectionWarning = "worker: no connection pool attached (Worker.Set
 // (service/attest_verify.go: nil anchor -> VerifyStatusNotRun) -- this only
 // changes what the operator sees before anything goes wrong.
 func (w *Worker) Run(ctx context.Context) error {
-	report := w.StartupReport()
+	// Snapshot the configuration once, under the lock every setter takes,
+	// and flip running in the same critical section: from here on the jobs
+	// below only ever see these locals, and every setter refuses (F-3).
+	w.mu.Lock()
+	report := w.startupReportLocked()
 	if core.IsNopLogger(w.logger) && !w.allowSilent {
+		w.mu.Unlock()
 		return fmt.Errorf("service: worker: refusing to start with the default silent logger: "+
 			"the startup report (%+v), the anchorless-attestation warning and every job's "+
 			"per-tick failure are only ever reported through core.Logger, so this worker would "+
@@ -510,8 +560,15 @@ func (w *Worker) Run(ctx context.Context) error {
 			"ledger.WithLogger(...) at ledger.New, or opt into silence explicitly with "+
 			"ledger.WithSilentWorker() / Worker.AllowSilent(): %w", report, core.ErrInvalidInput)
 	}
-
 	w.running.Store(true)
+	pool := w.pool
+	fullReconcile := w.fullReconcile
+	partition := w.partition
+	attestation := w.attestation
+	eventDeliverer := w.eventDeliverer
+	localDeliverer := w.localDeliverer
+	w.mu.Unlock()
+
 	w.logger.Info("worker: starting",
 		"full_reconcile", report.FullReconcile,
 		"event_delivery_webhook", report.EventDeliveryWebhook,
@@ -568,7 +625,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			w.logger.Error("worker: expire bookings failed", "error", err)
 		}
 		return nil
-	}, w.pool, w.logger, w.metrics)
+	}, pool, w.logger, w.metrics)
 	g.Go(func() error {
 		return w.runLoop(ctx, "expiration", w.config.ExpirationInterval, func(ctx context.Context) {
 			if err := expirationJob.Run(ctx); err != nil {
@@ -581,7 +638,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	reconcileJob := NewLockedJob("reconcile", func(ctx context.Context) error {
 		_, err := w.reconcile.CheckAccountingEquation(ctx)
 		return err
-	}, w.pool, w.logger, w.metrics)
+	}, pool, w.logger, w.metrics)
 	g.Go(func() error {
 		return w.runLoop(ctx, "reconcile", w.config.ReconcileInterval, func(ctx context.Context) {
 			if err := reconcileJob.Run(ctx); err != nil {
@@ -606,7 +663,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	// system_rollup — advisory-locked so only one replica runs per tick.
 	sysRollupJob := NewLockedJob("system_rollup", func(ctx context.Context) error {
 		return w.systemRollup.RefreshSystemRollups(ctx)
-	}, w.pool, w.logger, w.metrics)
+	}, pool, w.logger, w.metrics)
 	g.Go(func() error {
 		return w.runLoop(ctx, "system_rollup", w.config.SystemRollupInterval, func(ctx context.Context) {
 			if err := sysRollupJob.Run(ctx); err != nil {
@@ -615,12 +672,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		})
 	})
 
-	if w.fullReconcile != nil {
+	if fullReconcile != nil {
 		// Advisory-locked so only one replica runs the fleet-wide scan per tick.
 		fullReconcileJob := NewLockedJob("full_reconcile", func(ctx context.Context) error {
-			_, err := w.fullReconcile.RunFullReconciliation(ctx)
+			_, err := fullReconcile.RunFullReconciliation(ctx)
 			return err
-		}, w.pool, w.logger, w.metrics)
+		}, pool, w.logger, w.metrics)
 		g.Go(func() error {
 			return w.runLoop(ctx, "full_reconcile", w.config.FullReconcileInterval, func(ctx context.Context) {
 				if err := fullReconcileJob.Run(ctx); err != nil {
@@ -630,11 +687,11 @@ func (w *Worker) Run(ctx context.Context) error {
 		})
 	}
 
-	if w.partition != nil {
+	if partition != nil {
 		// Advisory-locked: partition DDL must run on a single replica.
 		partitionJob := NewLockedJob("partition", func(ctx context.Context) error {
-			return w.partition.EnsureUpcoming(ctx, time.Now(), w.config.PartitionMonthsAhead)
-		}, w.pool, w.logger, w.metrics)
+			return partition.EnsureUpcoming(ctx, time.Now(), w.config.PartitionMonthsAhead)
+		}, pool, w.logger, w.metrics)
 		g.Go(func() error {
 			return w.runLoop(ctx, "partition", w.config.PartitionInterval, func(ctx context.Context) {
 				if err := partitionJob.Run(ctx); err != nil {
@@ -644,14 +701,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		})
 	}
 
-	if w.attestation != nil {
+	if attestation != nil {
 		// Advisory-locked so only one replica extends the attestation
 		// chain per tick -- concurrent runs would race on "what is the
 		// next seq" (see AttestationService.RunAttestBatch's doc comment).
 		attestJob := NewLockedJob("attestation", func(ctx context.Context) error {
-			_, _, err := w.attestation.RunAttestBatch(ctx, w.config.AttestBatchSize)
+			_, _, err := attestation.RunAttestBatch(ctx, w.config.AttestBatchSize)
 			return err
-		}, w.pool, w.logger, w.metrics)
+		}, pool, w.logger, w.metrics)
 		g.Go(func() error {
 			return w.runLoop(ctx, "attestation", w.config.AttestInterval, func(ctx context.Context) {
 				if err := attestJob.Run(ctx); err != nil {
@@ -661,10 +718,10 @@ func (w *Worker) Run(ctx context.Context) error {
 		})
 	}
 
-	if w.eventDeliverer != nil {
+	if eventDeliverer != nil {
 		g.Go(func() error {
 			return w.runLoop(ctx, "event_delivery", w.config.EventDeliveryInterval, func(ctx context.Context) {
-				if _, err := w.eventDeliverer.ProcessBatch(ctx, w.config.EventDeliveryBatchSize); err != nil {
+				if _, err := eventDeliverer.ProcessBatch(ctx, w.config.EventDeliveryBatchSize); err != nil {
 					w.logger.Error("worker: event delivery failed", "error", err)
 					w.metrics.JobTickFailed("event_delivery")
 					return
@@ -674,13 +731,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		})
 	}
 
-	if report.EventDeliveryLocalCallback {
-		// Read once, under the same lock Subscribe writes through, and close
-		// over the value: the loop must not race with a (now rejected, but
-		// still possible from a Worker built by hand) later Subscribe.
-		w.mu.Lock()
-		localDeliverer := w.localDeliverer
-		w.mu.Unlock()
+	if localDeliverer != nil {
+		// localDeliverer was read in the snapshot above, under the lock
+		// Subscribe writes through; Subscribe refuses from then on.
 		g.Go(func() error {
 			return w.runLoop(ctx, "event_callback", w.config.EventDeliveryInterval, func(ctx context.Context) {
 				if _, err := localDeliverer.ProcessBatch(ctx, w.config.EventDeliveryBatchSize); err != nil {

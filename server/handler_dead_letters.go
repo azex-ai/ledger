@@ -42,7 +42,7 @@ type DeadLetterService interface {
 // SetDeadLetterService installs the dead-letter operator surface. Pass nil
 // (the default) to leave both /deposits/dead-letters routes answering
 // bizcode.FeatureNotEnabled.
-func (s *Server) SetDeadLetterService(d DeadLetterService) { s.deadLetters = d }
+func (s *Server) SetDeadLetterService(d DeadLetterService) { s.deadLetters.Store(d) }
 
 // deadLetterResponse is the wire shape of one dead letter. `booked` is not
 // stored anywhere -- it is recomputed from bookings on every read (see
@@ -84,12 +84,13 @@ func deadLetterToResponse(dl core.IngestDeadLetter) deadLetterResponse {
 // (docs/RUNBOOK.md §18) -- the queue an on-call engineer works when
 // ledger_deposit_ingest_dead_lettered_total moves.
 func (s *Server) handleListDeadLetters(w http.ResponseWriter, r *http.Request) {
-	if s.deadLetters == nil {
+	deadLetters := s.deadLetters.Load()
+	if deadLetters == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
 
-	letters, nextCursor, err := s.deadLetters.ListDeadLetters(r.Context(), r.URL.Query().Get("cursor"), parsePageLimit(r))
+	letters, nextCursor, err := deadLetters.ListDeadLetters(r.Context(), r.URL.Query().Get("cursor"), parsePageLimit(r))
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -119,12 +120,13 @@ func (s *Server) handleReplayDeadLetter(w http.ResponseWriter, r *http.Request) 
 		httpx.Error(w, httpx.ErrBadRequest("invalid dead letter uid"))
 		return
 	}
-	if s.deadLetters == nil {
+	deadLetters := s.deadLetters.Load()
+	if deadLetters == nil {
 		httpx.Error(w, bizcode.FeatureNotEnabled)
 		return
 	}
 
-	booking, err := s.deadLetters.ReplayDeadLetter(r.Context(), uid)
+	booking, err := deadLetters.ReplayDeadLetter(r.Context(), uid)
 	if err != nil {
 		httpx.Error(w, err)
 		return

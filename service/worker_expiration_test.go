@@ -46,7 +46,8 @@ func (noopReservationReleaser) Release(_ context.Context, _ core.ReleaseInput) e
 // ledger.Service.Worker's production wiring (ledger.go, not this task's file
 // -- reconstructed here independently from exported constructors only) so
 // the test exercises the real Worker.Run rather than a stripped-down stand-in.
-func buildTestWorker(pool *pgxpool.Pool, finder *countingExpiredReservationFinder) *service.Worker {
+func buildTestWorker(t *testing.T, pool *pgxpool.Pool, finder *countingExpiredReservationFinder) *service.Worker {
+	t.Helper()
 	engine := core.NewEngine()
 	adapter := postgres.NewRollupAdapter(pool)
 
@@ -69,8 +70,8 @@ func buildTestWorker(pool *pgxpool.Pool, finder *countingExpiredReservationFinde
 	// AllowSilent: this test builds a Worker with core.NewEngine's default
 	// (no-op) logger and asserts on behaviour rather than log lines, so the
 	// silence is deliberate -- Worker.Run otherwise refuses to start under it.
-	worker.AllowSilent()
-	worker.SetPool(pool)
+	require.NoError(t, worker.AllowSilent())
+	require.NoError(t, worker.SetPool(pool))
 	return worker
 }
 
@@ -97,7 +98,7 @@ func TestWorker_Expiration_SkipsWhenAnotherReplicaHoldsTheLock(t *testing.T) {
 	}()
 
 	finder := &countingExpiredReservationFinder{}
-	worker := buildTestWorker(pool, finder)
+	worker := buildTestWorker(t, pool, finder)
 
 	runCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancel()
@@ -117,7 +118,7 @@ func TestWorker_Expiration_RunsWhenLockIsFree(t *testing.T) {
 	ctx := context.Background()
 
 	finder := &countingExpiredReservationFinder{}
-	worker := buildTestWorker(pool, finder)
+	worker := buildTestWorker(t, pool, finder)
 
 	runCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancel()

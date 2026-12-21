@@ -8,6 +8,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
 )
@@ -61,7 +62,7 @@ func TestWorker_StartsAndStops(t *testing.T) {
 	// AllowSilent: this test builds a Worker with core.NewEngine's default
 	// (no-op) logger and asserts on behaviour rather than log lines, so the
 	// silence is deliberate -- Worker.Run otherwise refuses to start under it.
-	worker.AllowSilent()
+	require.NoError(t, worker.AllowSilent())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -121,7 +122,7 @@ func TestWorker_RollupRunsAtInterval(t *testing.T) {
 	// AllowSilent: this test builds a Worker with core.NewEngine's default
 	// (no-op) logger and asserts on behaviour rather than log lines, so the
 	// silence is deliberate -- Worker.Run otherwise refuses to start under it.
-	worker.AllowSilent()
+	require.NoError(t, worker.AllowSilent())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
