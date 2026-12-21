@@ -178,9 +178,15 @@ such hazard: there is no amount to apply twice.
   AST gate cited among this section's pins below
   (`TestIdempotencyKeyScopeMatchesInvariantI3`) requires every `*Input` type
   in `core` to be classified one way or the other.
-- The store layer re-reads the persisted row after a `23505` race:
-  if payload matches, it returns the original record; if payload diverges,
-  it returns `ErrConflict`.
+- The journal and reservation inserts (`InsertJournal`, `InsertReservation`)
+  are `ON CONFLICT (idempotency_key) DO NOTHING`: a key that lands after the
+  locked recheck (only possible from a writer that bypassed the idempotency
+  advisory lock) returns no row instead of raising `23505`, the transaction
+  stays usable, and the store re-reads the persisted row — same payload
+  returns the original record, a diverging payload returns `ErrConflict`.
+  (Until 2026-12-21 this bullet described a re-read issued after a raised
+  `23505`, in the transaction that error had already aborted; it could only
+  ever fail with `25P02` — race audit F6.)
 
 `idempotency_key` shares its lifecycle with the record it's attached to —
 there is no separate TTL or expiry on the key itself. A key is only as
@@ -264,6 +270,12 @@ caller-supplied key via the `Idempotency-Key` header (api-contract.md §9).
 - `postgres.TestPendingStore_AddPending_Idempotent`
 - `postgres.TestReserverStore_Reserve_Idempotent`
 - `postgres.TestIdempotency_ConcurrentSameKey` (100 goroutines, same key)
+- `postgres.TestPostJournal_InsertConflictWithLockBypassingWriterResolvesIdempotently`
+  and `postgres.TestReserve_InsertConflictWithLockBypassingWriterResolvesIdempotently`
+  — a direct-SQL writer holds the same key uncommitted, the store's INSERT is
+  observed waiting on it, the writer commits: same payload must return the
+  writer's row, a different payload `core.ErrConflict`. Red before the
+  `ON CONFLICT` change (`25P02`).
 - `postgres.TestSettlePartial_IdempotentReplay`
 - `postgres.TestConfirmPending_ConcurrentSameKey_NeverInsufficientBalance`
 - `postgres.TestReserverStore_Settle_IdempotentReplay`
@@ -278,8 +290,28 @@ caller-supplied key via the `Idempotency-Key` header (api-contract.md §9).
 
 Reservation creation atomically (a) takes a per-(holder, currency) advisory
 lock, (b) re-checks `available = Σ balance(role=available) - SUM(active
-reservations)` (the I-11 basis), and (c) inserts the reservation. Settle and
-Release transition the same row under its own row lock.
+reservations)` (the I-11 basis), and (c) inserts the reservation. Settle,
+SettlePartial, FinalizeSettlement and Release transition the same row under
+its own row lock, taken AFTER the same canonical locks every write path uses:
+idempotency key → the reservation's `(holder, currency)` and
+`(SystemAccountHolder(holder), currency)` balance pairs in sorted order →
+reservation row. Reserve, PostJournal / ExecuteTemplate and
+`LockForTemplates` (Capture, Exchange) already take idempotency → sorted
+balance, so a transaction that discharges a reservation and then posts a
+journal on the same pairs never inverts against a deposit, a Reserve or a
+second discharge, and the balance lock spans the expiry check through the
+charge (I-49's straddling-settlement paragraph).
+
+The full order is booking row / original-journal row → idempotency key →
+sorted balance pairs → reservation row. A host transaction that calls
+`Booker.Transition`, `ReverseJournal` or `ReverseJournalFraction` AFTER a
+discharge takes a row lock behind the balance locks, against paths that take
+that row first (Transition + `PostJournal(EventUID)`, pool-mode reversal).
+The library cannot reorder a lock the caller takes after the discharge
+returns, so this invariant covers library-composed paths and hosts that
+follow the documented order (`core.Reserver.Settle` doc comment,
+`docs/BREAKING.md`). A host that breaks the order gets a deadlock, reported as
+`core.ErrTransient`, not a mis-booking.
 
 **Why**: classic time-of-check / time-of-use bug. Two concurrent reserve calls
 can each read "balance is enough", then both insert reservations, leaving the
@@ -288,6 +320,8 @@ holder over-committed.
 **Enforced by**:
 - Advisory lock in `postgres.ReserverStore.Reserve` (acquired before balance read).
 - `SELECT ... FOR UPDATE` on the reservation row in `Settle` / `Release`.
+- `postgres.lockReservationOperation`, called by `Settle`, `SettlePartial`,
+  `FinalizeSettlement` and `Release` before that row lock.
 - Reservation FSM transition table, `core.ReservationStatus.CanTransitionTo`
   (`core/reserve.go`), rejects illegal moves.
 
@@ -297,6 +331,21 @@ holder over-committed.
   TOCTOU claim; mutation-tested against the advisory lock)
 - `core.TestReservationStatus_AllTransitions`
 - `core.TestReservationStatus_TerminalStatesAreSticky`
+- `postgres.TestReserver_SettleChargeVsDepositsLockOrder` — per reservation,
+  a `RunInTx{ Settle; charge }` and a `RunInTx{ Release; journal }` race on
+  the SAME reservation alongside a deposit on the same pair: exactly one of
+  Settle/Release wins (the other gets `core.ErrInvalidTransition`), nothing
+  dies as a deadlock victim (`core.ErrTransient`), and the final balance and
+  hold match the winners. Taking the balance locks first in Settle but not
+  in Release would invert the two.
+- `postgres.TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit`
+  — the documented composition order (Transition, then Settle + charge)
+  serializes behind a concurrent Transition + `PostJournal(EventUID)` on the
+  same booking without a deadlock victim.
+- `postgres.TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit`
+  and `postgres.TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal`
+  pin the boundary: the reverse order deadlocks deterministically, exactly
+  one side fails with `core.ErrTransient`, and nothing of it is committed.
 
 (`postgres.TestReserverStore_Reserve_Concurrent` was removed from this list
 in the 2026-09-02 audit's F-m1: 2 concurrent reserves that together stay
@@ -5580,13 +5629,26 @@ refusing them would strand every expired `settling` reservation in
 earliest reading available in that transaction) so a row on the boundary is
 still counted as held; the settle path uses `clock_timestamp()` (the latest
 reading) so it refuses as early as possible. Each picks the corner that errs
-toward "the funds are still held". A residual window remains and is stated
-rather than implied away: a settlement transaction that passed its expiry
-check microseconds before `expires_at` can commit after a gated `Reserve`
-has already stopped counting the hold, because `Settle` takes only the
-reservation's row lock, not the `(holder, currency)` advisory lock the gate
-holds. Closing it entirely means putting the settle path under the balance
-lock too, which changes this store's lock ordering and was not done here.
+toward "the funds are still held".
+
+**Closed: the settlement that straddles `expires_at`** (2026-12-21 race
+audit F1; this paragraph previously recorded it as a residual window). The
+clock choice alone did not cover the time *between* `Settle`'s expiry check
+and the charge journal its caller posts afterwards: `Settle` used to take
+only the reservation's row lock, the `(holder, currency)` balance lock
+arriving only with the charge. A settlement that passed its check just
+before `expires_at` and charged just after it left a window in which a gated
+`Reserve` saw neither the hold (expired) nor the charge (uncommitted) and
+locked the same money again — reproduced with a 100 balance: a second 100
+reservation went through and `available` ended at -100. `Settle`,
+`SettlePartial`, `FinalizeSettlement` and `Release` now take the
+reservation's `(holder, currency)` and `(SystemAccountHolder(holder),
+currency)` balance locks before the row lock (I-4 states the order), so the
+expiry check and the charge sit inside one balance-lock span: the gated
+`Reserve` queues behind the settling transaction and, once it commits, sees
+the charge. The host composition `RunInTx{ Settle; post charge }` is safe
+without a preceding `LockForTemplates` as long as the charge touches only
+those two pairs.
 
 **Closed: signing the settlement record** (2026-09-03; this paragraph
 previously read "Not closed"). The alternative to the conservative rule is
@@ -5613,7 +5675,9 @@ with the SumUnexpiredReservationHolds query in
 no `Attestor`/`AuthVerifier` is configured; I-65 owns the other branch).
 The settle-side half is `postgres.ReserverStore.Settle` and
 `postgres.ReserverStore.SettlePartial`, both routed through
-`refuseExpiredSettlement` and the ReservationExpiredNow query;
+`postgres.lockReservationOperation` (balance locks held from before the
+expiry check to commit) and then `refuseExpiredSettlement` and the
+ReservationExpiredNow query;
 `postgres.ReserverStore.Release` and
 `postgres.ReserverStore.FinalizeSettlement` deliberately do not call it.
 Migration `025` adds `idx_reservations_account_currency_expiry`, the only
@@ -5680,6 +5744,15 @@ verified — and runs no second balance query.
   carve-out from the other side: an expired, partially-settled reservation
   must still be finalizable, because that is how `service.ExpirationService`
   winds one down.
+- `postgres.TestReserver_SettleStraddlingExpiryBlocksGatedReserve` (subtests
+  `settle`, `settle_partial`) — the straddling settlement: a transaction
+  settles a 2-second reservation of the holder's whole 100 before expiry,
+  the clock passes `expires_at`, a gated `Reserve` of 100 starts on another
+  connection, and only then is the charge posted and committed. The gated
+  `Reserve` must be observed waiting on an advisory lock in
+  `pg_stat_activity`, then fail with `core.ErrInsufficientBalance`, and
+  `available` must not go negative. Red before the fix (`blocked=false`,
+  the second reservation succeeded, `available=-100`).
 - `postgres.TestReserve_RequireVerifiedBalance_HoldRecomputedUnderLock` —
   the hold counterpart of `RechecksUnderLock`: a reservation committed by a
   second transaction while it holds the `(holder, currency)` advisory lock

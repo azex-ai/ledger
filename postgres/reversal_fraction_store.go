@@ -79,7 +79,7 @@ func (s *LedgerStore) ReverseJournalFraction(ctx context.Context, journalUID str
 		preAuth = &authorized
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: reverse journal fraction: begin tx: %w", err)
 	}

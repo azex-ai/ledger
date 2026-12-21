@@ -640,17 +640,28 @@ func (s *Service) FullReconciler(cfg service.FullReconciliationConfig) core.Full
 //   - Onchain() is readable on the clone and returns the same
 //     *service.Onchain the top-level Service has (EnableOnchain still refuses
 //     to configure one from here).
+//
+// The transaction is READ COMMITTED whatever the session's
+// default_transaction_isolation is (see RunInTxWithOptions).
 func (s *Service) RunInTx(ctx context.Context, fn func(*Service) error) error {
-	return s.RunInTxWithOptions(ctx, pgx.TxOptions{}, fn)
+	return s.RunInTxWithOptions(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
 // RunInTxWithOptions is RunInTx with explicit PostgreSQL transaction options.
 // Balance writes need READ COMMITTED so the read after a lock wait sees
 // preceding commits. Fixed-snapshot isolation is supported for reads, but
 // operations requiring a balance lock return core.ErrInvalidInput there.
+//
+// An empty opts.IsoLevel means READ COMMITTED, not the session default: a
+// deployment that sets default_transaction_isolation to REPEATABLE READ must
+// not turn every composed write into ErrInvalidInput. Name
+// pgx.RepeatableRead or pgx.Serializable explicitly to get a fixed snapshot.
 func (s *Service) RunInTxWithOptions(ctx context.Context, opts pgx.TxOptions, fn func(*Service) error) error {
 	if s.tx != nil {
 		return fmt.Errorf("ledger: RunInTx: already inside a transaction (nested RunInTx is not supported: it would open an independent transaction from the pool instead of composing with the outer one — call fn's *Service directly instead): %w", core.ErrInvalidInput)
+	}
+	if opts.IsoLevel == "" {
+		opts.IsoLevel = pgx.ReadCommitted
 	}
 
 	tx, err := s.pool.BeginTx(ctx, opts)

@@ -1,6 +1,10 @@
 -- name: InsertReservation :one
+-- ON CONFLICT (idempotency_key) DO NOTHING: a duplicate key returns no row
+-- (pgx.ErrNoRows) instead of raising 23505, so the transaction stays usable
+-- for the replay lookup that follows -- see InsertJournal in journals.sql.
 INSERT INTO reservations (account_holder, currency_id, reserved_amount, idempotency_key, expires_at, uid, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING id, account_holder, currency_id, reserved_amount, settled_amount, status, journal_id, idempotency_key, expires_at, created_at, updated_at, uid;
 
 -- name: GetReservation :one

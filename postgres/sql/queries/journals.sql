@@ -3,8 +3,18 @@
 -- the caller did not sign this posting. auth_status (migration 051, design
 -- doc §7.5) always records WHY: 'signed' / 'unsigned_no_attestor' /
 -- 'unsigned_tx_mode' -- see core.AuthStatus.
+--
+-- ON CONFLICT (idempotency_key) DO NOTHING: a duplicate key returns no row
+-- (pgx.ErrNoRows) instead of raising 23505. The caller holds the key's
+-- idempotency advisory lock and has already rechecked under it, so a
+-- duplicate here means a writer that bypassed the lock committed the key
+-- after that recheck. Raising would abort the transaction and make the
+-- replay lookup that must follow fail with 25P02; returning no row keeps the
+-- transaction usable so postJournalWithQueries can re-read the row and
+-- resolve it as a replay (same payload) or ErrConflict (different payload).
 INSERT INTO journals (journal_type_id, idempotency_key, total_debit, total_credit, metadata, actor_id, source, reversal_of, event_id, effective_at, uid, auth_digest, auth_signature, auth_key_id, auth_status)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING *;
 
 -- name: InsertJournalEntry :one

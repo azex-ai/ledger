@@ -47,6 +47,95 @@ snapshot can predate an already committed reservation or account freeze,
 even after the lock wait. The ledger returns `core.ErrInvalidInput` before
 such a write. Read-only transactions can keep their previous isolation.
 
+### Service.RunInTx, Service.RunInTxWithOptions and every pool-mode store write (isolation no longer inherited)
+
+Run time only; no signature changed. Transactions the library opens itself
+now name `READ COMMITTED` instead of inheriting the session's
+`default_transaction_isolation`. This covers `RunInTx`, `RunInTxWithOptions`
+with an empty `IsoLevel`, and every store method that opens its own
+transaction in pool mode: `PostJournal`, `ExecuteTemplate(Batch)`,
+`ReverseJournal(Fraction)`, `Reserve`, `Settle`, `SettlePartial`,
+`FinalizeSettlement`, `Release`, `Booker.Transition`, period close, account
+policy, attestation and the other writers. Snapshot reads that already
+requested `REPEATABLE READ` keep it.
+
+What a host must do:
+
+- Nothing, if the server runs the PostgreSQL default (`READ COMMITTED`).
+- If a deployment sets `default_transaction_isolation` to `REPEATABLE READ` or
+  `SERIALIZABLE` (server, database or role), library writes now succeed where
+  they used to return `core.ErrInvalidInput`. The most visible effect is
+  `service.ExpirationService`: under that setting it used to log one `Error`
+  per reservation and never release an expired hold. It now releases them.
+- A host that relied on the session default to run its own writes inside
+  `RunInTx` at a stricter level must now ask for that level with
+  `RunInTxWithOptions`. Balance-locking writes still refuse it.
+
+### Reserver.Settle, Reserver.SettlePartial, Reserver.FinalizeSettlement and Reserver.Release
+
+Run time only; no signature changed. Before taking the reservation's row lock,
+each now takes the idempotency lock on its key, then the balance locks on the
+reservation's `(holder, currency)` and `(SystemAccountHolder(holder),
+currency)` pairs, and holds them to commit (I-4, I-49). What a host must do:
+
+- Run them in a `READ COMMITTED` transaction, like every other balance-locking
+  write (see `Service.RunInTxWithOptions` above). Under `REPEATABLE READ` or
+  `SERIALIZABLE` they now return `core.ErrInvalidInput`.
+- In a composed transaction that already holds balance locks on other pairs
+  before it calls one of these, take the whole set first with
+  `LockForTemplates` (`Capture` and `Exchange` already do). Otherwise the
+  transaction can deadlock with a concurrent deposit; PostgreSQL resolves that
+  as `core.ErrTransient`, so replay it with unchanged keys.
+- In a composed transaction, call `Booker.Transition`, `ReverseJournal` and
+  `ReverseJournalFraction` **before** these methods, not after. They take a
+  booking row or an original-journal row lock, and other paths take those rows
+  before the balance locks: `Transition` followed by `PostJournal` with
+  `EventUID` (the Event-Journal recipe, and every redelivered deposit webhook),
+  and a pool-mode reversal of the same journal. Before this change a
+  transaction such as `RunInTx{ Settle; Transition(B) }` held only the
+  reservation row when it reached `Transition` and never deadlocked. It now
+  holds the balance locks, and a concurrent `RunInTx{ Transition(B);
+  PostJournal(EventUID) }` on the same booking deadlocks with it
+  (`TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit`; the
+  same shape with `ReverseJournal` is
+  `TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal`).
+  Reordering to `RunInTx{ Transition(B); Settle; charge }` removes the cycle
+  (`TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit`).
+- A journal posted after one of these methods takes its idempotency lock after
+  the balance locks. It can only cycle with another transaction that holds the
+  same key and is waiting for these pairs, which means a key reused by an
+  unrelated operation. Give every journal its own key. A replay of the same
+  composed transaction does not cycle, because it blocks on the first
+  idempotency lock before it holds anything.
+- If a transaction breaks either rule, PostgreSQL detects the deadlock and
+  aborts one side, and the ledger returns `core.ErrTransient` (`core.IsRetryable`
+  is true). Nothing from the aborted side is committed. Roll back and rerun the
+  whole `RunInTx` callback with the same idempotency keys; rerunning only the
+  failed call inside the aborted transaction is not possible.
+  `ledger.RetryIdempotent` fits single-key operations; for a composed
+  transaction, derive every key from the operation's business identifier
+  outside the retry loop.
+- A gated `Reserve` (`RequireVerifiedBalance`) for the same holder and currency
+  now waits for an open settling transaction to commit or roll back. A
+  long-running `RunInTx` callback around `Settle` delays withdrawals by the
+  same amount.
+
+`RunInTx{ Settle; charge }` on the reservation's own pairs, as
+`examples/billing` composes it, is safe against concurrent deposits, Reserve
+and other discharges. Its charge's idempotency lock comes after the balance
+locks, so the key rule above applies.
+
+### LedgerStore.PostJournal and ReserverStore.Reserve (duplicate key after the locked recheck)
+
+The `InsertJournal` and `InsertReservation` queries now use `ON CONFLICT
+(idempotency_key) DO NOTHING`. A writer that bypasses the idempotency lock can
+still commit the same key after the store's locked recheck. The store then
+re-reads the row and resolves the call: the same payload returns the original
+record, and a different payload returns `core.ErrConflict`. Before this
+change, these calls failed with `25P02`, the error PostgreSQL returns after a
+transaction has aborted. Callers that matched that error's text must match
+`core.ErrConflict` instead.
+
 ### GetSnapshotBalance and GetBalanceTrends
 
 Use the UTC business date. Point-in-time reads include unchanged positions

@@ -60,7 +60,7 @@ func (s *TemplateStore) CreateTemplate(ctx context.Context, input core.TemplateI
 	}
 
 	// Pool mode: own the transaction lifecycle.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: create template: begin tx: %w", err)
 	}

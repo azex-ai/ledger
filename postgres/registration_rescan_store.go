@@ -22,7 +22,7 @@ func NewRegistrationRescanStore(pool *pgxpool.Pool) *RegistrationRescanStore {
 }
 
 func (s *RegistrationRescanStore) EnqueueRegistrationRescans(ctx context.Context, jobs []core.RegistrationRescan) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return fmt.Errorf("postgres: enqueue registration rescans: %w", err)
 	}
