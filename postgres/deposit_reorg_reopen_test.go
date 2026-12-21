@@ -189,6 +189,7 @@ func TestDepositReorgStore_ConcurrentResolveAndRecheckNeverSwallowsAnomaly(t *te
 	store := postgres.NewDepositReorgStore(pool)
 
 	const rounds = 30
+	var refused, reopened int
 	for i := range rounds {
 		booking := fmt.Sprintf("0192f000-0000-7000-8000-0000000f%04x", 0x5c00+i)
 		require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf5f", ""))
@@ -215,8 +216,14 @@ func TestDepositReorgStore_ConcurrentResolveAndRecheckNeverSwallowsAnomaly(t *te
 		require.NoError(t, recordErr)
 		if resolveErr != nil {
 			require.ErrorIs(t, resolveErr, core.ErrConflict, "round %d", i)
+			refused++
+		} else {
+			reopened++
 		}
 		_, ok = openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
 		require.True(t, ok, "round %d: the anomaly was observed again and must still be on the open queue (resolve err=%v)", i, resolveErr)
 	}
+	// Which side won is up to the scheduler; both outcomes are asserted
+	// above. Logged so a run shows which orderings it actually exercised.
+	t.Logf("rounds=%d recheck-first (resolve refused)=%d resolve-first (new episode opened)=%d", rounds, refused, reopened)
 }
