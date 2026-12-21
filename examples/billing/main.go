@@ -162,6 +162,11 @@ func run() error {
 	// withdrawal-style Reserve waits for this commit and then sees the charge.
 	// A charge that also touches other holders or currencies needs
 	// tx.LockForTemplates over every template first (svc.Capture does this).
+	// Booking transitions and reversals belong BEFORE Settle in the same
+	// transaction, never after it (see core.Reserver.Settle). The charge's own
+	// idempotency lock comes after the balance locks, which is fine as long as
+	// chargeKey belongs to this charge alone. A core.ErrTransient from RunInTx
+	// means PostgreSQL broke a deadlock: rerun the callback with the same keys.
 	// The *ledger.Service handed to the callback is a short-lived clone bound
 	// to that transaction -- use it for everything inside, and do not keep it.
 	// -----------------------------------------------------------------------

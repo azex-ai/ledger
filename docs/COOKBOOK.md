@@ -373,7 +373,44 @@ Other users, currencies or system counterparts are refused.
 
 On the top-level Service, Capture opens a transaction. On a `RunInTx` clone it
 joins without a savepoint; propagate errors and acquire the complete lock union
-before composing other financial operations. Reuse the same full payload on
+before composing other financial operations.
+
+**Order inside one `RunInTx`.** `Settle`, `SettlePartial`, `FinalizeSettlement`,
+`Release` and `Capture` hold this holder/currency's balance locks until commit.
+Do the steps that lock a booking or a journal row first:
+
+```go
+err := svc.RunInTx(ctx, func(tx *ledger.Service) error {
+    // 1. Row-locking steps: booking transitions, reversals.
+    evt, err := tx.Booker().Transition(ctx, core.TransitionInput{ /* ... */ })
+    if err != nil { return err }
+    // 2. Then the discharge and its charge.
+    if err := tx.Reserver().Settle(ctx, settleInput); err != nil { return err }
+    _, err = tx.JournalWriter().ExecuteTemplate(ctx, "fee_charge", chargeParams)
+    _ = evt
+    return err
+})
+```
+
+The reverse order, `Settle` and then `Transition` on a booking whose webhook
+may arrive at the same time, can deadlock with that webhook's `Transition` +
+`PostJournal(EventUID)`. Calling `ReverseJournal` after a discharge can deadlock
+with a concurrent reversal of the same journal in the same way. The ledger
+never mis-books here. PostgreSQL aborts one transaction, which returns
+`core.ErrTransient`. Retry the whole callback with the same idempotency keys:
+
+```go
+for attempt := 0; attempt < 3; attempt++ {
+    err = svc.RunInTx(ctx, composed) // composed reuses keys derived from jobID
+    if err == nil || !core.IsRetryable(err) {
+        break
+    }
+}
+```
+
+Give every journal in the transaction its own key. A key shared with an
+unrelated operation can also form a cycle, because a journal posted after the
+discharge takes its key lock after the balance locks. Reuse the same full payload on
 retries. Changing `Partial` may fail first with `ErrInvalidTransition` rather
 than `ErrConflict`; neither is permission to assign a fresh key to the same
 submitted event. Reservations protect against other reservations, not raw

@@ -181,11 +181,29 @@ type Reserver interface {
 	// therefore follow Settle directly; a transaction that will also touch
 	// other pairs must call LockForTemplates over the whole set first.
 	// Locking requires a READ COMMITTED transaction.
+	//
+	// Composition order (I-4): the repository's lock order is booking row /
+	// original-journal row -> idempotency key -> sorted balance pairs ->
+	// reservation row. In one transaction, call Booker.Transition and
+	// ReverseJournal / ReverseJournalFraction BEFORE Settle, SettlePartial,
+	// FinalizeSettlement or Release, never after: once the discharge holds
+	// the balance locks, a later booking or journal row lock can cycle with
+	// a concurrent Transition + PostJournal(EventUID) on the same booking (a
+	// redelivered webhook) or a concurrent reversal of the same journal.
+	// Journals posted after the discharge take their own idempotency lock
+	// after the balance locks; that cycles only with a different-shaped
+	// transaction holding the same key, so give every journal its own key.
+	// A transaction that breaks this order is not mis-booked: PostgreSQL
+	// aborts one side, the library returns core.ErrTransient, and the
+	// caller rolls back and reruns the whole transaction with unchanged
+	// idempotency keys.
 	Settle(ctx context.Context, input SettleInput) error
 	// Release cancels an active reservation, freeing its entire reserved
 	// amount without any accounting effect. It is a no-op on the ledger
 	// balance beyond removing the hold — no partial release is supported.
 	// input.IdempotencyKey is REQUIRED (I-3); see ReleaseInput's doc comment.
+	// Release takes the same locks as Settle, in the same order, and follows
+	// the same composition order (see Settle).
 	Release(ctx context.Context, input ReleaseInput) error
 	// SettlePartial settles part of a reservation. input.Amount must be
 	// positive. The first call transitions the reservation from active to

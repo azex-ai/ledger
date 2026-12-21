@@ -62,13 +62,44 @@ currency)` pairs, and holds them to commit (I-4, I-49). What a host must do:
   `LockForTemplates` (`Capture` and `Exchange` already do). Otherwise the
   transaction can deadlock with a concurrent deposit; PostgreSQL resolves that
   as `core.ErrTransient`, so replay it with unchanged keys.
+- In a composed transaction, call `Booker.Transition`, `ReverseJournal` and
+  `ReverseJournalFraction` **before** these methods, not after. They take a
+  booking row or an original-journal row lock, and other paths take those rows
+  before the balance locks: `Transition` followed by `PostJournal` with
+  `EventUID` (the Event-Journal recipe, and every redelivered deposit webhook),
+  and a pool-mode reversal of the same journal. Before this change a
+  transaction such as `RunInTx{ Settle; Transition(B) }` held only the
+  reservation row when it reached `Transition` and never deadlocked. It now
+  holds the balance locks, and a concurrent `RunInTx{ Transition(B);
+  PostJournal(EventUID) }` on the same booking deadlocks with it
+  (`TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit`; the
+  same shape with `ReverseJournal` is
+  `TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal`).
+  Reordering to `RunInTx{ Transition(B); Settle; charge }` removes the cycle
+  (`TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit`).
+- A journal posted after one of these methods takes its idempotency lock after
+  the balance locks. It can only cycle with another transaction that holds the
+  same key and is waiting for these pairs, which means a key reused by an
+  unrelated operation. Give every journal its own key. A replay of the same
+  composed transaction does not cycle, because it blocks on the first
+  idempotency lock before it holds anything.
+- If a transaction breaks either rule, PostgreSQL detects the deadlock and
+  aborts one side, and the ledger returns `core.ErrTransient` (`core.IsRetryable`
+  is true). Nothing from the aborted side is committed. Roll back and rerun the
+  whole `RunInTx` callback with the same idempotency keys; rerunning only the
+  failed call inside the aborted transaction is not possible.
+  `ledger.RetryIdempotent` fits single-key operations; for a composed
+  transaction, derive every key from the operation's business identifier
+  outside the retry loop.
 - A gated `Reserve` (`RequireVerifiedBalance`) for the same holder and currency
   now waits for an open settling transaction to commit or roll back. A
   long-running `RunInTx` callback around `Settle` delays withdrawals by the
   same amount.
 
 `RunInTx{ Settle; charge }` on the reservation's own pairs, as
-`examples/billing` composes it, needs no change.
+`examples/billing` composes it, is safe against concurrent deposits, Reserve
+and other discharges. Its charge's idempotency lock comes after the balance
+locks, so the key rule above applies.
 
 ### LedgerStore.PostJournal and ReserverStore.Reserve (duplicate key after the locked recheck)
 

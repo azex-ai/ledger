@@ -302,6 +302,17 @@ journal on the same pairs never inverts against a deposit, a Reserve or a
 second discharge, and the balance lock spans the expiry check through the
 charge (I-49's straddling-settlement paragraph).
 
+The full order is booking row / original-journal row → idempotency key →
+sorted balance pairs → reservation row. A host transaction that calls
+`Booker.Transition`, `ReverseJournal` or `ReverseJournalFraction` AFTER a
+discharge takes a row lock behind the balance locks, against paths that take
+that row first (Transition + `PostJournal(EventUID)`, pool-mode reversal).
+The library cannot reorder a lock the caller takes after the discharge
+returns, so this invariant covers library-composed paths and hosts that
+follow the documented order (`core.Reserver.Settle` doc comment,
+`docs/BREAKING.md`). A host that breaks the order gets a deadlock, reported as
+`core.ErrTransient`, not a mis-booking.
+
 **Why**: classic time-of-check / time-of-use bug. Two concurrent reserve calls
 can each read "balance is enough", then both insert reservations, leaving the
 holder over-committed.
@@ -327,6 +338,14 @@ holder over-committed.
   dies as a deadlock victim (`core.ErrTransient`), and the final balance and
   hold match the winners. Taking the balance locks first in Settle but not
   in Release would invert the two.
+- `postgres.TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit`
+  — the documented composition order (Transition, then Settle + charge)
+  serializes behind a concurrent Transition + `PostJournal(EventUID)` on the
+  same booking without a deadlock victim.
+- `postgres.TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit`
+  and `postgres.TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal`
+  pin the boundary: the reverse order deadlocks deterministically, exactly
+  one side fails with `core.ErrTransient`, and nothing of it is committed.
 
 (`postgres.TestReserverStore_Reserve_Concurrent` was removed from this list
 in the 2026-09-02 audit's F-m1: 2 concurrent reserves that together stay
