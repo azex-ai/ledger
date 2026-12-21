@@ -1700,10 +1700,13 @@ type GlobalSummer interface {
 }
 
 // AccountEntrySummer sums a specific account's entries, bounded per
-// classification by that classification's checkpoint watermark
-// (id <= last_entry_id) — see ReconcileAccount.
+// classification by the watermark the caller passes for it
+// (id <= watermarks[classification_id]); classifications absent from
+// watermarks are not summed. ReconcileAccount passes the last_entry_id of
+// each checkpoint row it read, so every checkpoint is compared with exactly
+// the entries it claims to summarize -- see ReconcileAccount.
 type AccountEntrySummer interface {
-	SumEntriesByAccountClassification(ctx context.Context, holder, currencyID int64) (debitByClass, creditByClass map[int64]decimal.Decimal, err error)
+	SumEntriesByAccountClassification(ctx context.Context, holder, currencyID int64, watermarks map[int64]int64) (debitByClass, creditByClass map[int64]decimal.Decimal, err error)
 }
 
 // CheckpointReader reads checkpoints for reconciliation.
@@ -1785,10 +1788,20 @@ func (s *ReconciliationService) CheckAccountingEquation(ctx context.Context) (*c
 }
 
 // ReconcileAccount verifies checkpoint balances vs actual entry sums for a
-// specific account. The entry sums are bounded per classification by that
-// classification's checkpoint watermark (id <= last_entry_id, enforced in the
-// adapter query), so the comparison is exact and immune to in-flight rollups
-// — entries posted after the checkpoint was materialized are not "drift".
+// specific account. The entry sums are bounded per classification by the
+// watermark of the checkpoint row read here (id <= last_entry_id), so the
+// comparison is exact and immune to in-flight rollups — entries posted after
+// the checkpoint was materialized are not "drift".
+//
+// The watermark is handed to the summer rather than re-read by it
+// (2026-12-21 race audit F4). The two reads are separate statements; when
+// the sum re-read the watermark, a rollup that advanced a checkpoint between
+// them made the sum use the new watermark against the old balance and
+// reported the not-yet-rolled-up delta as drift -- here and in the full
+// reconciliation's checkpoint_balance check, which calls this per pair.
+// Comparing one checkpoint row with exactly the entries up to its own
+// watermark needs no shared snapshot: within a (holder, currency) pair,
+// entry id order is commit order (I-5), so those entries are all committed.
 func (s *ReconciliationService) ReconcileAccount(ctx context.Context, holder int64, currencyUID string) (*core.ReconcileResult, error) {
 	currencyID, err := s.classifications.CurrencyIDByUID(ctx, currencyUID)
 	if err != nil {
@@ -1812,8 +1825,13 @@ func (s *ReconciliationService) ReconcileAccount(ctx context.Context, holder int
 		return nil, fmt.Errorf("service: reconcile account: get checkpoints: %w", err)
 	}
 
-	// Get actual entry sums
-	debitByClass, creditByClass, err := s.accountEntries.SumEntriesByAccountClassification(ctx, holder, currencyID)
+	// Get actual entry sums, each bounded by the watermark of the checkpoint
+	// row read above.
+	watermarks := make(map[int64]int64, len(cps))
+	for _, cp := range cps {
+		watermarks[cp.ClassificationID] = cp.LastEntryID
+	}
+	debitByClass, creditByClass, err := s.accountEntries.SumEntriesByAccountClassification(ctx, holder, currencyID, watermarks)
 	if err != nil {
 		return nil, fmt.Errorf("service: reconcile account: sum entries: %w", err)
 	}

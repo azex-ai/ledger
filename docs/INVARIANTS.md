@@ -1859,6 +1859,17 @@ effect of running reconcile.
   `RebuildBalanceCheckpoint` inside the same transaction;
   `checkpoint_rebuilds_no_update` / `checkpoint_rebuilds_no_delete` triggers
   make the record itself tamper-evident.
+- `service.ReconciliationService.ReconcileAccount` (the per-account
+  comparison `runCheck2GlobalBalance` below calls for every pair) — compares
+  each checkpoint row with the entries up to *that row's own*
+  `last_entry_id`, handed to `SumEntriesByAccountClassification` rather than
+  re-read by it. Corrected 2026-12-21 (race audit F4): the sum used to join
+  `balance_checkpoints` again in a second statement, so a rollup advancing
+  the checkpoint between the two reads paired the old balance with the new
+  watermark and reported the not-yet-rolled-up delta as drift on a healthy
+  ledger. No shared snapshot is needed: within a pair, entry id order is
+  commit order (I-5), so every entry at or below a written watermark is
+  committed.
 - `service.FullReconciliationService.runCheck2GlobalBalance` (checkpoint
   vs. entries, per account) — persists its fleet-wide scan cursor and a
   `lap_dirty` flag in `reconcile_scan_cursors` (migration `043`) so a
@@ -1897,6 +1908,9 @@ effect of running reconcile.
   refused write leaves the item unmarked and is not counted as a failure)
 - `postgres.TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly` (`UPDATE`
   and `DELETE` against `checkpoint_rebuilds` are both rejected)
+- `postgres.TestReconcileAccount_ConcurrentRollupIsNotDrift` (a rollup
+  batch runs between `ReconcileAccount`'s checkpoint read and its entry sum;
+  the account still reconciles)
 - `service.TestFullReconciliation_Check2ResumesAcrossRuns` (DB-backed: a
   3-pair fleet scanned 1 pair per run across 4 calls resumes correctly, and
   the run that completes the lap still reports `Passed=false` for a drift

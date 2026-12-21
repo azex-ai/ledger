@@ -337,10 +337,22 @@ func (a *RollupAdapter) SumGlobalDebitCreditByCurrency(ctx context.Context) ([]s
 
 // --- AccountEntrySummer ---
 
-func (a *RollupAdapter) SumEntriesByAccountClassification(ctx context.Context, holder, currencyID int64) (debitByClass, creditByClass map[int64]decimal.Decimal, err error) {
+// SumEntriesByAccountClassification sums, per classification, the account's
+// entries up to the watermark the caller passes for it (the last_entry_id
+// of the checkpoint row it is comparing against). See the query's comment
+// in queries/journals.sql for why the watermark is not re-read here.
+func (a *RollupAdapter) SumEntriesByAccountClassification(ctx context.Context, holder, currencyID int64, watermarks map[int64]int64) (debitByClass, creditByClass map[int64]decimal.Decimal, err error) {
+	classIDs := make([]int64, 0, len(watermarks))
+	lastEntryIDs := make([]int64, 0, len(watermarks))
+	for classID, lastEntryID := range watermarks {
+		classIDs = append(classIDs, classID)
+		lastEntryIDs = append(lastEntryIDs, lastEntryID)
+	}
 	rows, err := a.q.SumEntriesByAccountClassification(ctx, sqlcgen.SumEntriesByAccountClassificationParams{
-		AccountHolder: holder,
-		CurrencyID:    currencyID,
+		AccountHolder:     holder,
+		CurrencyID:        currencyID,
+		ClassificationIds: classIDs,
+		LastEntryIds:      lastEntryIDs,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("postgres: sum by account: %w", err)

@@ -50,6 +50,17 @@ checkpoints directly pass the version they read and handle `false`; the
 rollup worker drops its result in that case. `service.BalanceCheckpoint`
 gains a `Version` field.
 
+### service.AccountEntrySummer.SumEntriesByAccountClassification
+
+The method takes one more argument: `watermarks map[int64]int64`, keyed by
+classification id. Sum each classification's entries with
+`id <= watermarks[classification_id]`. Skip classifications that are not in
+the map. Do not read the watermark from `balance_checkpoints` yourself.
+`service.ReconciliationService.ReconcileAccount` passes the `last_entry_id`
+of each checkpoint row it read, so the row is compared with exactly the
+entries it covers. `postgres.RollupAdapter.SumEntriesByAccountClassification`
+has the same new signature.
+
 ### balance_checkpoints.version (migration 034)
 
 Run migration 034. It adds `balance_checkpoints.version BIGINT NOT NULL

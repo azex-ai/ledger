@@ -26,7 +26,7 @@ type mockAccountEntrySummer struct {
 	creditByClass map[int64]decimal.Decimal
 }
 
-func (m *mockAccountEntrySummer) SumEntriesByAccountClassification(_ context.Context, _, _ int64) (map[int64]decimal.Decimal, map[int64]decimal.Decimal, error) {
+func (m *mockAccountEntrySummer) SumEntriesByAccountClassification(_ context.Context, _, _ int64, _ map[int64]int64) (map[int64]decimal.Decimal, map[int64]decimal.Decimal, error) {
 	return m.debitByClass, m.creditByClass, nil
 }
 
