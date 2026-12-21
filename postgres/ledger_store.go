@@ -1306,8 +1306,10 @@ func (s *LedgerStore) postJournalWithQueries(ctx context.Context, q *sqlcgen.Que
 			// Defensive: under READ COMMITTED (which acquireBalanceLocks
 			// enforces above) a statement issued after the conflicting
 			// commit sees it. If it ever does not, the key is taken and the
-			// payload cannot be compared.
-			return nil, fmt.Errorf("postgres: post journal: idempotency key %q was committed concurrently and is not visible to this transaction: %w", input.IdempotencyKey, core.ErrDuplicateJournal)
+			// payload cannot be compared: ErrConflict, the same answer a
+			// visible key with a different payload gets, and the same error
+			// reserveWithQueries returns from its matching branch.
+			return nil, fmt.Errorf("postgres: post journal: idempotency key %q was committed concurrently and is not visible to this transaction: %w", input.IdempotencyKey, core.ErrConflict)
 		}
 		return nil, fmt.Errorf("postgres: post journal: idempotency recheck after insert conflict: %w", lookupErr)
 	}
