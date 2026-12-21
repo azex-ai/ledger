@@ -878,10 +878,24 @@ Go symbol this doc can hold it to):
 
 No journal is *written* behind a close line that was already active when the
 write happened: once a `period_closes` line is committed
-(latest-`created_at`-row-wins), no transaction can afterwards land a journal
+(the last-committed row -- highest `id` -- wins), no transaction can afterwards land a journal
 whose `effective_at` precedes it. Real-time balances
 (`checkpoint + delta`) are unaffected — the close line only gates *new
 writes*, it never rewrites or hides history.
+
+> Active-line selection corrected 2026-12-21 (race audit F2). The line used
+> to be the latest-`created_at` row, and `created_at` defaulted to `now()` --
+> the closing transaction's *start* time. A `ClosePeriod` composed into a
+> `RunInTx` that began before a concurrent close but committed after it
+> appended a line that never became active: the caller was told the period
+> was closed while the earlier line kept admitting backdated writes, and
+> `period_close_violations` judged against that same earlier line. Closes are
+> serialized end to end by the exclusive barrier (I-59), which is held until
+> COMMIT, so `id` -- assigned at INSERT inside the barrier -- is commit order;
+> `GetActivePeriodClose`, `ListPeriodCloses` and `PeriodCloseViolations` now
+> order by it. Migration 033 makes `created_at` default to
+> `clock_timestamp()` (display only) and drops the index that served the old
+> ordering.
 
 > Wording corrected 2026-09-02. This section previously read "There is no
 > journal whose `effective_at` is earlier than the currently active
@@ -941,6 +955,10 @@ concurrency pins live on I-59):
   effective date falls before the active close line is refused
 - `postgres.TestPeriodCloseStore_Reopen_LatestRowWins` — reopening is an append,
   latest row wins (full close-line history is retained)
+- `postgres.TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart` — a
+  close composed into a transaction that started before a concurrent close
+  but committed after it is the active line, heads the history, and refuses
+  a posting dated between the two lines
 - `postgres.TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod`
   — correction-via-reversal lands in the open period
 - `postgres.TestPeriodClosesGuard_NoUpdateNoDelete` — the close log itself is
@@ -6664,10 +6682,11 @@ date) was never taken because nobody knew.
 
 **Known resolution limit of the check** (stated because a blind spot
 documented only in SQL will be read as unconditional): `journals.created_at`
-and `period_closes.created_at` both default to `now()`, which in PostgreSQL
-is the *transaction start* time. A writer whose transaction began before the
-close line's transaction but committed after it compares as "written before
-the close" and is not reported — precisely the TOCTOU the barrier closes,
+defaults to `now()`, which in PostgreSQL is the *transaction start* time;
+`period_closes.created_at` is `clock_timestamp()` at INSERT (migration 033),
+taken under the exclusive barrier. A writer whose transaction began before
+that moment but committed after it compares as "written before the close"
+and is not reported — precisely the TOCTOU the barrier closes,
 which the check therefore cannot independently confirm. Confirming it would
 need commit timestamps (`track_commit_timestamp`, off by default) or a
 per-journal record of the close line it was checked against. What the check

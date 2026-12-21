@@ -171,3 +171,60 @@ func TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod(t *tes
 	require.NoError(t, err)
 	assert.True(t, reversal.EffectiveAt.After(original.EffectiveAt))
 }
+
+// I-15 / I-59 (2026-12-21 race audit F2): the active close line is the one
+// that COMMITTED last, not the one whose transaction STARTED last.
+//
+// Before the fix the line was chosen by `created_at DESC`, and created_at
+// defaulted to now() -- the transaction start time. A ClosePeriod composed
+// into a RunInTx that began earlier than a concurrent pool-mode close, but
+// committed after it, therefore appended a line that never became active:
+// the operator got a successful close back, and a backdated journal landing
+// between the two lines was accepted. The exclusive period-close barrier
+// serializes every close and is held until COMMIT, so `id` (assigned at
+// INSERT, under the barrier) orders committed closes by commit order.
+func TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart(t *testing.T) {
+	pool := postgrestest.SetupDB(t)
+	ctx := context.Background()
+	f := setupVBFixture(t, pool, ctx)
+	const holder int64 = 97002
+	closer := postgres.NewPeriodCloseStore(pool)
+	ledgerStore := postgres.NewLedgerStore(pool)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	lineB := now.Add(-48 * time.Hour) // committed first
+	lineA := now.Add(-24 * time.Hour) // committed last
+
+	// Transaction A starts first (a RunInTx that does other work before
+	// closing the period).
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	var one int
+	require.NoError(t, tx.QueryRow(ctx, "SELECT 1").Scan(&one))
+	time.Sleep(50 * time.Millisecond)
+
+	// B: pool-mode close, starts later, commits first.
+	_, err = closer.ClosePeriod(ctx, core.ClosePeriodInput{CloseBefore: lineB, Note: "B"})
+	require.NoError(t, err)
+
+	// A: closes inside its transaction and commits last.
+	_, err = closer.WithDB(tx).ClosePeriod(ctx, core.ClosePeriodInput{CloseBefore: lineA, Note: "A"})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+
+	active, err := closer.ActiveCloseLine(ctx)
+	require.NoError(t, err)
+	assert.True(t, active.Equal(lineA), "the close that committed last must be active: want %s, got %s", lineA, active)
+
+	history, err := closer.ListPeriodCloses(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	assert.Equal(t, "A", history[0].Note, "history is most-recently-committed first")
+
+	// A posting dated between the two lines is behind the active line.
+	in := f.journalInput(holder, postgrestest.UniqueKey("backdated-between-lines"), decimal.NewFromInt(1))
+	in.EffectiveAt = now.Add(-36 * time.Hour)
+	_, err = ledgerStore.PostJournal(ctx, in)
+	require.ErrorIs(t, err, core.ErrPeriodClosed)
+}

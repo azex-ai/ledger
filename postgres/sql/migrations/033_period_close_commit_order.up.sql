@@ -1,0 +1,32 @@
+-- 2026-12-21 race audit F2: the active period-close line follows commit
+-- order, not transaction start order.
+--
+-- GetActivePeriodClose, ListPeriodCloses and PeriodCloseViolations now order
+-- period_closes by id (queries/periods.sql). Every close inserts under the
+-- exclusive period-close barrier, which is held until COMMIT, so id --
+-- assigned by nextval() at INSERT, inside that barrier -- is commit order.
+-- They used to order by created_at, which defaulted to now(): the START of
+-- the closing transaction. A ClosePeriod composed into a RunInTx that began
+-- before a concurrent close and committed after it therefore appended a line
+-- that never became active, while the caller was told the period was closed.
+--
+-- created_at stays as a display column. Its default becomes clock_timestamp()
+-- so it records when the line was inserted -- under the barrier, i.e. the
+-- moment the close stopped admitting writers -- rather than when the
+-- surrounding transaction happened to begin. That is also the better
+-- reference point for PeriodCloseViolations' "written after the close"
+-- predicate: with now(), a journal that committed legitimately before a
+-- RunInTx close took the barrier, but whose transaction began after the
+-- RunInTx did, compared as written after the close and was reported.
+--
+-- Existing rows are not rewritten (period_closes is append-only and guarded
+-- against UPDATE). Their ids were assigned under the same barrier, so the
+-- new ordering is already correct for them; only rows whose created_at
+-- order disagreed with their id order change meaning, and for those the id
+-- order is the one that matches what actually committed last.
+--
+-- idx_period_closes_created only ever served the created_at ordering; the
+-- primary key serves ORDER BY id DESC.
+ALTER TABLE period_closes ALTER COLUMN created_at SET DEFAULT clock_timestamp();
+
+DROP INDEX IF EXISTS idx_period_closes_created;
