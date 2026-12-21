@@ -604,7 +604,7 @@ to replay one after fixing its cause (needs the chain config, so not this tool):
 func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 	const usage = `usage:
   ledger-cli reorgs list [--limit N]
-  ledger-cli reorgs resolve --booking-uid <uid> --kind <deep_reorg|shallow_reorg_failed> --note "<what you did>"`
+  ledger-cli reorgs resolve --booking-uid <uid> --kind <deep_reorg|shallow_reorg_failed> --last-seen-at <RFC3339 from list> --note "<what you did>"`
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -626,6 +626,7 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 		bookingUID := fs.String("booking-uid", "", "the anomaly's booking uid (from `reorgs list`)")
 		kind := fs.String("kind", "", "deep_reorg | shallow_reorg_failed")
 		note := fs.String("note", "", "what was done about it -- recorded on the row, required")
+		lastSeen := fs.String("last-seen-at", "", "the row's last_seen_at from `reorgs list`, exactly as printed -- the observation this decision is based on, required")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -641,7 +642,18 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 		if *kind != core.ReorgKindDeepReorg && *kind != core.ReorgKindShallowReorgFailed {
 			return fmt.Errorf("--kind must be %q or %q", core.ReorgKindDeepReorg, core.ReorgKindShallowReorgFailed)
 		}
-		if err := store.ResolveReorg(ctx, *kind, *bookingUID, *note); err != nil {
+		if *lastSeen == "" {
+			// The close-out is a compare-and-set on the observation it was
+			// decided on: if the recheck saw the anomaly again since, it is
+			// refused (core.ErrConflict) instead of silencing evidence the
+			// operator never looked at (F5, 2026-12-21 race audit).
+			return errors.New("--last-seen-at is required: copy last_seen_at from `reorgs list` for the row you decided on")
+		}
+		seen, err := time.Parse(time.RFC3339Nano, *lastSeen)
+		if err != nil {
+			return fmt.Errorf("--last-seen-at: want RFC3339 as printed by `reorgs list`: %w", err)
+		}
+		if err := store.ResolveReorg(ctx, *kind, *bookingUID, *note, seen); err != nil {
 			return err
 		}
 		return jsonOut(map[string]any{"resolved": true, "booking_uid": *bookingUID, "kind": *kind, "resolution": *note})

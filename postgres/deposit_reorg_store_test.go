@@ -61,20 +61,21 @@ func TestDepositReorgStore_ResolveClosesOutExactlyOnce(t *testing.T) {
 
 	const bookingUID = "0192f000-0000-7000-8000-00000000ab02"
 	require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, bookingUID, 1, "0xtx2", ""))
+	listed, err := store.ListOpenReorgs(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
 
-	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "reversed per RUNBOOK §12"))
+	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "reversed per RUNBOOK §12", listed[0].LastSeenAt))
 	open, err := store.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, open)
 
-	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "again")
+	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "again", listed[0].LastSeenAt)
 	assert.ErrorIs(t, err, core.ErrNotFound, "a second close-out must report that there was nothing open, not succeed silently")
 
-	// A later re-detection must NOT reopen it behind the operator's back.
-	require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, bookingUID, 1, "0xtx2", ""))
-	stillClosed, err := store.ListOpenReorgs(ctx, 10)
-	require.NoError(t, err)
-	assert.Empty(t, stillClosed)
+	// What a LATER detection does to a closed-out anomaly -- reopen as a new
+	// episode unless the ledger shows it handled -- is pinned in
+	// deposit_reorg_reopen_test.go (F5).
 }
 
 // TestDepositReorgStore_RejectsUnknownKind keeps the Go-side kind set and the

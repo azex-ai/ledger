@@ -1,0 +1,12 @@
+-- Reverses 033: back to one row per (booking_uid, kind) for its whole life.
+--
+-- Fails -- deliberately -- once any (booking, kind) has more than one
+-- episode on record: the old unique index cannot hold them, and deleting
+-- resolved episodes to make it fit would destroy the operators' close-out
+-- notes (product data is never deleted). Merge or archive those rows by hand
+-- first if a rollback past 033 is really wanted.
+
+DROP INDEX IF EXISTS idx_deposit_reorgs_booking_kind;
+DROP INDEX IF EXISTS uq_deposit_reorgs_booking_kind_open;
+
+CREATE UNIQUE INDEX uq_deposit_reorgs_booking_kind ON deposit_reorgs (booking_uid, kind);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,15 +34,35 @@ func (s *DepositReorgStore) WithDB(db DBTX) *DepositReorgStore {
 	return &DepositReorgStore{pool: nil, db: db, q: sqlcgen.New(db)}
 }
 
-// RecordReorg opens an anomaly row for (bookingUID, kind), or bumps an
-// existing row's last_seen_at. Idempotent per (booking, kind): re-detecting
-// the same anomaly on every recheck tick must not append a new row, but must
-// still record that it is STILL observable.
+// RecordReorg records one detection of an anomaly for (bookingUID, kind).
+//
+// With an open row, it only advances that row's last_seen_at (strictly):
+// re-detecting the same anomaly on every recheck tick must not append a new
+// row, but must still record that it is STILL observable.
+//
+// With no open row it opens one -- also when an operator already resolved an
+// earlier episode (F5, 2026-12-21 race audit). A resolved row is invisible to
+// HasOpenReorg and ListOpenReorgs, so the old "bump the resolved row" left a
+// tx that left the chain again after a false-alarm close-out, or an anomaly
+// observed while the operator was resolving it, with no open record at all;
+// once the booking was outside the recheck window nothing looked again
+// (I-63). The resolved episode and its note are left untouched as history.
+//
+// The one detection that does NOT reopen: a deep reorg whose credited
+// journal (journalUID) is fully reversed, after an earlier episode was
+// resolved. That is RUNBOOK §12 done -- the tx stays off chain, and the
+// recheck keeps reporting it until the booking leaves its window; reopening
+// then would make a close-out impossible to keep. A partial reversal does
+// not count: the rest of the credit still stands on a tx that is not there.
 func (s *DepositReorgStore) RecordReorg(ctx context.Context, kind, bookingUID string, chainID int64, txHash, journalUID string) error {
 	if kind != core.ReorgKindDeepReorg && kind != core.ReorgKindShallowReorgFailed {
 		return fmt.Errorf("postgres: record reorg: unknown kind %q: %w", kind, core.ErrInvalidInput)
 	}
 	bookingID, err := uidToPG(bookingUID)
+	if err != nil {
+		return fmt.Errorf("postgres: record reorg: %w", err)
+	}
+	handled, err := s.anomalyHandledInLedger(ctx, kind, journalUID)
 	if err != nil {
 		return fmt.Errorf("postgres: record reorg: %w", err)
 	}
@@ -52,10 +73,39 @@ func (s *DepositReorgStore) RecordReorg(ctx context.Context, kind, bookingUID st
 		ChainID:    chainID,
 		TxHash:     txHash,
 		JournalUid: journalUID,
+		Handled:    handled,
 	}); err != nil {
 		return fmt.Errorf("postgres: record reorg: %w", err)
 	}
 	return nil
+}
+
+// anomalyHandledInLedger reports whether the ledger's own records show the
+// anomaly kind was dealt with: for a deep reorg, the credited journal fully
+// reversed. A shallow_reorg_failed anomaly (a failed deposit whose tx came
+// back) is remedied by a manual credit the ledger cannot tie to the booking,
+// so it is never "handled" from here -- and its re-detection after a
+// close-out only happens in the narrow race with the resolve itself, where
+// reopening is the safe side.
+func (s *DepositReorgStore) anomalyHandledInLedger(ctx context.Context, kind, journalUID string) (bool, error) {
+	if kind != core.ReorgKindDeepReorg || journalUID == "" {
+		return false, nil
+	}
+	journalID, err := uidToPG(journalUID)
+	if err != nil {
+		if errors.Is(err, core.ErrNotFound) {
+			return false, nil // not a journal uid: nothing reversed it
+		}
+		return false, fmt.Errorf("journal uid: %w", err)
+	}
+	reversed, err := s.q.JournalFullyReversed(ctx, journalID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("journal reversal status: %w", err)
+	}
+	return reversed, nil
 }
 
 // HasOpenReorg reports whether (bookingUID, kind) has an unresolved anomaly
@@ -113,24 +163,49 @@ func (s *DepositReorgStore) ListOpenReorgs(ctx context.Context, limit int32) ([]
 }
 
 // ResolveReorg closes out (bookingUID, kind) with an operator's note.
+//
+// seenLastSeenAt is the LastSeenAt of the row the operator decided on (from
+// ListOpenReorgs). If the recheck has observed the anomaly again since --
+// the row's last_seen_at is now later -- the close-out is refused with
+// core.ErrConflict and the row stays open: the decision predates the newest
+// evidence (F5, 2026-12-21 race audit). Re-list and decide again. A zero
+// seenLastSeenAt is core.ErrInvalidInput.
+//
 // Returns core.ErrNotFound when there was no open row to close, so a caller
 // cannot mistake "already resolved / never existed" for a successful
 // close-out.
-func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, resolution string) error {
+func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, resolution string, seenLastSeenAt time.Time) error {
+	if seenLastSeenAt.IsZero() {
+		return fmt.Errorf("postgres: resolve reorg: the last_seen_at the decision was made on is required: %w", core.ErrInvalidInput)
+	}
 	bookingID, err := uidToPG(bookingUID)
 	if err != nil {
 		return fmt.Errorf("postgres: resolve reorg: %w", err)
 	}
 	affected, err := s.q.ResolveDepositReorg(ctx, sqlcgen.ResolveDepositReorgParams{
-		BookingUid: bookingID,
-		Kind:       kind,
-		Resolution: resolution,
+		BookingUid:     bookingID,
+		Kind:           kind,
+		Resolution:     resolution,
+		SeenLastSeenAt: seenLastSeenAt,
 	})
 	if err != nil {
 		return fmt.Errorf("postgres: resolve reorg: %w", err)
 	}
-	if affected == 0 {
-		return fmt.Errorf("postgres: resolve reorg: no open %s anomaly for booking %s: %w", kind, bookingUID, core.ErrNotFound)
+	if affected > 0 {
+		return nil
 	}
-	return nil
+	open, err := s.q.GetOpenDepositReorg(ctx, sqlcgen.GetOpenDepositReorgParams{
+		BookingUid: bookingID,
+		Kind:       kind,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("postgres: resolve reorg: no open %s anomaly for booking %s: %w", kind, bookingUID, core.ErrNotFound)
+		}
+		return fmt.Errorf("postgres: resolve reorg: %w", err)
+	}
+	return fmt.Errorf(
+		"postgres: resolve reorg: %s anomaly for booking %s was observed again at %s, after the %s this close-out was decided on; re-list and decide again: %w",
+		kind, bookingUID, open.LastSeenAt.UTC().Format(time.RFC3339Nano), seenLastSeenAt.UTC().Format(time.RFC3339Nano), core.ErrConflict,
+	)
 }

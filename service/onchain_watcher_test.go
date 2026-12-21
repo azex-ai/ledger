@@ -424,12 +424,15 @@ func TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow(t *testing.T) {
 		"re-observation must move last_seen_at, so 'still true' is distinguishable from 'nobody looked'")
 
 	// Only an operator takes it off the queue.
-	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed manually per RUNBOOK §12"))
+	require.NoError(t, h.reorgs.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking.UID, "reversed manually per RUNBOOK §12", stillOpen[0].LastSeenAt))
 	afterResolve, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, afterResolve)
 
-	// A recheck after resolution must not silently reopen it.
+	// A recheck after resolution must not silently reopen it: the booking is
+	// outside the window and the row is closed, so nothing observes it again.
+	// (A detection that DOES arrive after a close-out opens a new episode
+	// unless the credit is fully reversed -- postgres/deposit_reorg_reopen_test.go.)
 	require.NoError(t, h.svc.RunReorgRecheckOnce(ctx))
 	afterRecheck, err := h.reorgs.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
