@@ -102,7 +102,7 @@ func (s *PeriodCloseStore) ClosePeriod(ctx context.Context, input core.ClosePeri
 		return s.closePeriodWithQueries(ctx, s.q, input)
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: close period: begin tx: %w", err)
 	}

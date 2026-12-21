@@ -11,6 +11,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/anchordev"
 	"github.com/azex-ai/ledger/core"
@@ -161,7 +162,7 @@ func TestWorker_Run_LogsAttestationAnchorState(t *testing.T) {
 	t.Run("attestation enabled, anchor nil -- must warn and report attestation_anchor=false", func(t *testing.T) {
 		logger := &recordingLevelLogger{}
 		w := newMinimalWorkerForAttestationLogTest(t, logger)
-		w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, nil, core.NewEngine(core.WithLogger(logger))))
+		require.NoError(t, w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, nil, core.NewEngine(core.WithLogger(logger)))))
 
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
@@ -181,7 +182,7 @@ func TestWorker_Run_LogsAttestationAnchorState(t *testing.T) {
 	t.Run("attestation enabled with anchor -- no warn, attestation_anchor=true", func(t *testing.T) {
 		logger := &recordingLevelLogger{}
 		w := newMinimalWorkerForAttestationLogTest(t, logger)
-		w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, stubAnchor{}, core.NewEngine(core.WithLogger(logger))))
+		require.NoError(t, w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, stubAnchor{}, core.NewEngine(core.WithLogger(logger)))))
 
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
@@ -255,7 +256,7 @@ func TestWorker_StartupLogNamesTheAnchorType(t *testing.T) {
 	t.Run("production-shaped anchor -- type named, no dev warning", func(t *testing.T) {
 		logger := &recordingLevelLogger{}
 		w := newMinimalWorkerForAttestationLogTest(t, logger)
-		w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, stubAnchor{}, core.NewEngine(core.WithLogger(logger))))
+		require.NoError(t, w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, stubAnchor{}, core.NewEngine(core.WithLogger(logger)))))
 
 		report := w.StartupReport()
 		assert.Equal(t, "service.stubAnchor", report.AttestationAnchorType,
@@ -277,7 +278,7 @@ func TestWorker_StartupLogNamesTheAnchorType(t *testing.T) {
 		logger := &recordingLevelLogger{}
 		w := newMinimalWorkerForAttestationLogTest(t, logger)
 		devAnchor := anchordev.NewLocalFileAnchorForDevelopment(filepath.Join(t.TempDir(), "anchor.txt"))
-		w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, devAnchor, core.NewEngine(core.WithLogger(logger))))
+		require.NoError(t, w.SetAttestor(NewAttestationService(unreachableAttestationStore{}, stubAttestor{}, nil, devAnchor, core.NewEngine(core.WithLogger(logger)))))
 
 		report := w.StartupReport()
 		assert.Equal(t, "*anchordev.LocalFileAnchor", report.AttestationAnchorType)

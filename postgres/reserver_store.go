@@ -261,7 +261,7 @@ func (s *ReserverStore) Reserve(ctx context.Context, input core.ReserveInput) (*
 	}
 
 	// Pool mode: own the transaction lifecycle.
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return nil, fmt.Errorf("postgres: reserve: begin tx: %w", err)
@@ -604,14 +604,23 @@ func (s *ReserverStore) reserveWithQueries(ctx context.Context, qtx *sqlcgen.Que
 		Uid:            newUID(),
 		CreatedAt:      createdAt,
 	})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
+		// ON CONFLICT (idempotency_key) DO NOTHING fired: a writer that
+		// bypassed the idempotency advisory lock committed this key after the
+		// recheck above. The transaction is still usable, so resolve the key
+		// as a replay or a conflict.
 		existing, lookupErr := qtx.GetReservationByIdempotencyKey(ctx, input.IdempotencyKey)
 		if lookupErr == nil {
 			return s.ensureReservationMatchesInput(ctx, qtx, existing, input, currencyID)
 		}
-		if !errors.Is(lookupErr, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("postgres: reserve: insert: %w (idempotency recheck: %v)", normalizeStoreError(err), lookupErr)
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			// Defensive, as in postJournalWithQueries: READ COMMITTED sees
+			// the conflicting commit.
+			return nil, fmt.Errorf("postgres: reserve: idempotency key %q was committed concurrently and is not visible to this transaction: %w", input.IdempotencyKey, core.ErrConflict)
 		}
+		return nil, fmt.Errorf("postgres: reserve: idempotency recheck after insert conflict: %w", lookupErr)
+	}
+	if err != nil {
 		return nil, wrapStoreError("postgres: reserve: insert", err)
 	}
 
@@ -669,6 +678,62 @@ func ensureReservationOperationReceiptMatches(receipt sqlcgen.ReservationOperati
 	return nil
 }
 
+// lockReservationOperation puts a Settle / SettlePartial / FinalizeSettlement
+// / Release into the repository's one canonical lock order BEFORE the
+// reservation row lock is taken:
+//
+//	idempotency key -> sorted (holder, currency) balance pairs -> reservation row
+//
+// That is the order Reserve (idempotency -> balance, then INSERT), PostJournal
+// and ExecuteTemplate (idempotency -> sorted balance) and the composed
+// Capture / Exchange paths (LockForTemplates, then the row) already use, so a
+// transaction that discharges a reservation and then posts the charge, the
+// refund or any other journal on the same pair never inverts against a
+// concurrent deposit, Reserve or second discharge. The pairs are the
+// reservation's own (holder, currency) and its system counterpart
+// (SystemAccountHolder(holder), currency): the two pairs every preset charge
+// or refund template for that reservation touches. Advisory xact locks are
+// re-entrant, so a caller that already ran LockForTemplates over a wider set
+// (Capture, Exchange) re-takes them for free.
+//
+// Why the balance lock must precede the expiry check (I-49, 26-12-21 race
+// audit F1): the verified-balance gate in Reserve stops counting a
+// reservation's hold the instant expires_at passes, and sizes the new hold
+// under the holder's balance lock. Settle's expiry check used to run under
+// the reservation row lock alone, with the balance lock arriving only when
+// the caller later posted the charge. A settlement that passed the check just
+// before expiry and charged just after it left a window where the gate saw
+// neither the hold (expired) nor the charge (uncommitted) and reserved the
+// same money again. Holding the balance lock from before the check until the
+// transaction commits closes that window: the gate waits, then sees the
+// charge.
+//
+// holder and currency_id are immutable on a reservation, so reading them
+// without the row lock is safe; every live field (status, expiry, amounts) is
+// re-read by the caller under GetReservationForUpdateByUID afterwards.
+//
+// Like every balance-locking path, this requires READ COMMITTED
+// (acquireBalanceLocks).
+func lockReservationOperation(ctx context.Context, qtx *sqlcgen.Queries, operation, idempotencyKey string, pgUID pgtype.UUID, reservationUID string) error {
+	if err := acquireIdempotencyLock(ctx, qtx, idempotencyKey); err != nil {
+		return fmt.Errorf("postgres: %s: %w", operation, err)
+	}
+	dims, err := qtx.GetReservationByUID(ctx, pgUID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("postgres: %s: reservation %q: %w", operation, reservationUID, core.ErrNotFound)
+		}
+		return fmt.Errorf("postgres: %s: get reservation: %w", operation, err)
+	}
+	if err := acquireBalanceLocks(ctx, qtx, sortedUniquePairs([]balancePair{
+		{holder: dims.AccountHolder, currencyID: dims.CurrencyID},
+		{holder: core.SystemAccountHolder(dims.AccountHolder), currencyID: dims.CurrencyID},
+	})); err != nil {
+		return fmt.Errorf("postgres: %s: %w", operation, err)
+	}
+	return nil
+}
+
 // refuseExpiredSettlement rejects an attempt to record new spend against a
 // reservation whose expires_at has passed (I-49).
 //
@@ -693,7 +758,10 @@ func ensureReservationOperationReceiptMatches(receipt sqlcgen.ReservationOperati
 //
 // Must be called AFTER the idempotent-replay short-circuit: a retry of a
 // settlement that succeeded before the expiry has to keep returning its
-// original success, not turn into an error because time passed.
+// original success, not turn into an error because time passed. And must be
+// called with lockReservationOperation's balance locks already held, so the
+// check and the caller's charge journal fall inside one balance-lock span
+// (see that function for the race this closes).
 func refuseExpiredSettlement(ctx context.Context, qtx *sqlcgen.Queries, operation, reservationUID string, reservationID int64) error {
 	expired, err := qtx.ReservationExpiredNow(ctx, reservationID)
 	if err != nil {
@@ -780,7 +848,7 @@ func (s *ReserverStore) Settle(ctx context.Context, input core.SettleInput) erro
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: settle: begin tx: %w", err)
@@ -809,6 +877,9 @@ func (s *ReserverStore) settleWithQueries(ctx context.Context, qtx *sqlcgen.Quer
 
 	pgUID, err := uidToPG(reservationUID)
 	if err != nil {
+		return err
+	}
+	if err := lockReservationOperation(ctx, qtx, "settle", input.IdempotencyKey, pgUID, reservationUID); err != nil {
 		return err
 	}
 	res, err := qtx.GetReservationForUpdateByUID(ctx, pgUID)
@@ -912,7 +983,7 @@ func (s *ReserverStore) SettlePartial(ctx context.Context, input core.SettlePart
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: settle partial: begin tx: %w", err)
@@ -940,6 +1011,9 @@ func (s *ReserverStore) settlePartialWithQueries(ctx context.Context, qtx *sqlcg
 
 	pgUID, err := uidToPG(reservationUID)
 	if err != nil {
+		return err
+	}
+	if err := lockReservationOperation(ctx, qtx, "settle partial", input.IdempotencyKey, pgUID, reservationUID); err != nil {
 		return err
 	}
 	res, err := qtx.GetReservationForUpdateByUID(ctx, pgUID)
@@ -1079,7 +1153,7 @@ func (s *ReserverStore) FinalizeSettlement(ctx context.Context, input core.Final
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: finalize settlement: begin tx: %w", err)
@@ -1103,6 +1177,9 @@ func (s *ReserverStore) finalizeSettlementWithQueries(ctx context.Context, qtx *
 	reservationUID := input.ReservationUID
 	pgUID, err := uidToPG(reservationUID)
 	if err != nil {
+		return err
+	}
+	if err := lockReservationOperation(ctx, qtx, "finalize settlement", input.IdempotencyKey, pgUID, reservationUID); err != nil {
 		return err
 	}
 	res, err := qtx.GetReservationForUpdateByUID(ctx, pgUID)
@@ -1205,7 +1282,7 @@ func (s *ReserverStore) Release(ctx context.Context, input core.ReleaseInput) er
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		ledgerotel.RecordError(span, err)
 		return fmt.Errorf("postgres: release: begin tx: %w", err)
@@ -1230,6 +1307,9 @@ func (s *ReserverStore) releaseWithQueries(ctx context.Context, qtx *sqlcgen.Que
 	reservationUID := input.ReservationUID
 	pgUID, err := uidToPG(reservationUID)
 	if err != nil {
+		return err
+	}
+	if err := lockReservationOperation(ctx, qtx, "release", input.IdempotencyKey, pgUID, reservationUID); err != nil {
 		return err
 	}
 	res, err := qtx.GetReservationForUpdateByUID(ctx, pgUID)

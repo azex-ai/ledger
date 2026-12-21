@@ -65,7 +65,12 @@ type Server struct {
 	// webhookNonceWarnOnce fires the one-time "replay protection is off"
 	// warning from the handler rather than from newServer, because the
 	// recorder is late-bound.
-	webhookNonces        WebhookNonceRecorder
+	//
+	// This and every other Set*-installed dependency below is a lateBound
+	// (atomic) rather than a plain field: a setter called after the Server
+	// started serving used to race every request reading it (2026-12-21
+	// race audit F-5).
+	webhookNonces        lateBound[WebhookNonceRecorder]
 	webhookNonceWarnOnce sync.Once
 
 	// Optional crypto-deposit add-on (see SetDepositAddressProvider /
@@ -73,25 +78,25 @@ type Server struct {
 	// composition root wires service.OnchainService in; every deposit-address
 	// route and the onchain webhook sighting path answer
 	// bizcode.FeatureNotEnabled until then.
-	depositAddresses DepositAddressProvider
-	depositIngester  DepositIngester
+	depositAddresses lateBound[DepositAddressProvider]
+	depositIngester  lateBound[DepositIngester]
 
 	// Optional crypto-deposit human-review add-on (see SetDepositReviewer in
 	// handler_deposit_reviews.go). Nil until a consumer's composition root
 	// wires service.OnchainService in; every /deposits/reviews* route
 	// answers bizcode.FeatureNotEnabled until then.
-	depositReviewer DepositReviewer
+	depositReviewer lateBound[DepositReviewer]
 
 	// Optional dead-letter operator surface (see SetDeadLetterService in
 	// handler_dead_letters.go). Nil until a consumer's composition root
 	// wires service.Onchain in; both /deposits/dead-letters routes answer
 	// bizcode.FeatureNotEnabled until then.
-	deadLetters DeadLetterService
+	deadLetters lateBound[DeadLetterService]
 
 	// Optional Prometheus /metrics handler. Mounted outside chi's middleware
 	// chain so it bypasses auth + rate limiting (scrapers usually live on
 	// the internal network and authenticate by host/port).
-	metricsHandler http.Handler
+	metricsHandler lateBound[http.Handler]
 
 	// authEnabled records whether API keys are configured; when false (dev
 	// only) requireScope checks pass unconditionally.
@@ -105,7 +110,7 @@ type Server struct {
 
 	// holder is the optional holder wallet surface (SetHolderSurface); nil
 	// keeps every /holder* route answering 404.
-	holder *holderSurface
+	holder atomic.Pointer[holderSurface]
 
 	// protectedTemplateCodes is presets.ProtectedTemplateCodes() plus
 	// Config.ProtectedTemplateCodes, minus Config.AllowGenericTemplatePost,
@@ -144,7 +149,10 @@ type Server struct {
 // they are still business intelligence. If this port is reachable by anyone
 // beyond your Prometheus scraper, wrap the handler with your own auth before
 // passing it here (or keep /metrics on a network the scraper alone can reach).
-func (s *Server) SetMetricsHandler(h http.Handler) { s.metricsHandler = h }
+//
+// Safe to call while the Server is serving; requests already dispatched keep
+// the handler they started with.
+func (s *Server) SetMetricsHandler(h http.Handler) { s.metricsHandler.Store(h) }
 
 // Config holds server configuration loaded from environment.
 type Config struct {
@@ -695,8 +703,8 @@ func corsMiddleware(cfg *Config) func(http.Handler) http.Handler {
 // Prometheus handler before any chi middleware (auth, rate limit, body limit)
 // runs — Prometheus scrapers should not present API keys.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.metricsHandler != nil && r.Method == http.MethodGet && r.URL.Path == "/metrics" {
-		s.metricsHandler.ServeHTTP(w, r)
+	if mh := s.metricsHandler.Load(); mh != nil && r.Method == http.MethodGet && r.URL.Path == "/metrics" {
+		mh.ServeHTTP(w, r)
 		return
 	}
 	s.router.ServeHTTP(w, r)

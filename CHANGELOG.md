@@ -25,6 +25,10 @@ below note which artifact a change affects.
 - HTTP requests reject conflicting idempotency key aliases and out-of-range
   token or reservation durations. A zero reservation TTL retains the
   15-minute default.
+- `service.Worker`'s `Set*` methods, `SetLocalPoller` and `AllowSilent`
+  return `error` and refuse once `Run` has started; every `Subscribe` after
+  `Run` is refused, not only the first. `EnableOnchain`'s second call wraps
+  `core.ErrConflict`. See [upgrade notes](docs/BREAKING.md).
 
 ### Fixed
 
@@ -39,6 +43,13 @@ below note which artifact a change affects.
   page size.
 - The dashboard image installs and builds the local SDK workspace before
   bundling Next.js. The npm lockfile includes patched runtime and build tools.
+- Remove data races in process memory (2026-12-21 race audit): late
+  `Worker.Subscribe` / `SetLocalPoller` against the running event_callback
+  loop, Worker setters against the job loops, concurrent `EnableOnchain`
+  calls, and the `server.Server` setters against in-flight requests.
+  `CallbackDeliverer` and `LocalDispatcher` are safe for concurrent use.
+  `chains/evm`'s fallback balance scan validates every address before it
+  starts any RPC, so a bad address no longer leaves reads running.
 
 See the [multi-currency audit](docs/audits/2026-12-19-ledger/README.md)
 for reproduction steps and integration guidance.

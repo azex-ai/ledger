@@ -892,9 +892,11 @@ never silently downgraded to an ungated reservation.
 
 ### POST /reservations/{uid}/settle
 
-Settle a reservation with the actual amount. Posts the settlement journal and releases any remainder.
+Settle a reservation with the actual amount and release any remainder. Settle posts no journal: it ends the hold, and the settled amount leaves the holder's balance only when the host posts the charge.
 
-Request: `{"actual_amount": "95.50"}`. Response `200 OK`: `{"status": "settled"}`.
+Request: `{"actual_amount": "95.50", "idempotency_key": "settle:order42"}`. `idempotency_key` is required (I-3). Response `200 OK`: `{"status": "settled"}`.
+
+Over HTTP the settle and the charge are two requests, so two transactions. Between them, the settled amount appears in `available` again, and a concurrent `Reserve` or withdrawal can commit against it before the charge lands. The same window exists after `/finalize`. Hosts that need the settle and the charge to be atomic must compose them in one transaction in Go (`Service.Capture`, or `RunInTx{ Settle; charge }`). There is no HTTP endpoint for that.
 
 Status codes: `200`, `400`, `401`, `404`, `422` (`14004` invalid state, `14005` expired), `429`, `503`.
 
@@ -906,13 +908,13 @@ Request: `{"amount": "40.00", "idempotency_key": "spend:user1001:order42:leg1"}`
 
 ### POST /reservations/{uid}/finalize
 
-Finalize a `settling` reservation once every partial settlement leg has landed, posting the settlement journal for the accumulated `settled_amount` and releasing any remainder. No request body. Response `200 OK`: `{"status": "settled"}`.
+Finalize a `settling` reservation once every partial settlement leg has landed: `settling` -> `settled` at the accumulated `settled_amount`, releasing any remainder. Like settle, finalize posts no journal. Request: `{"idempotency_key": "finalize:order42"}` (required, I-3). Response `200 OK`: `{"status": "settled"}`.
 
 ### POST /reservations/{uid}/release
 
 Release an active or settling reservation without settlement.
 
-Response `200 OK`: `{"status": "released"}`.
+Request: `{"idempotency_key": "release:order42"}` (required, I-3). Response `200 OK`: `{"status": "released"}`.
 
 ### GET /reservations
 

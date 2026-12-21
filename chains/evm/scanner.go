@@ -224,18 +224,27 @@ func (s *Scanner) scanConcurrently(ctx context.Context, client *ethclient.Client
 		tokenAddr = common.HexToAddress(token)
 	}
 
+	// Validate every address before starting any goroutine. Checking inside
+	// the launch loop returned on the k-th bad address with k-1 goroutines
+	// already running and never waited for -- they kept issuing RPCs until
+	// the parent ctx ended, burning provider quota for results nobody read
+	// (2026-12-21 race audit F-6).
+	accounts := make([]common.Address, len(addresses))
+	for i, addr := range addresses {
+		if !common.IsHexAddress(addr) {
+			return nil, nil, fmt.Errorf("evm: scanner: invalid address %q: %w", addr, core.ErrInvalidInput)
+		}
+		accounts[i] = common.HexToAddress(addr)
+	}
+
 	balances := make(map[string]decimal.Decimal, len(addresses))
 	var unreadable []string
 	var mu sync.Mutex
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(s.concurrency)
-	for _, addr := range addresses {
-		addr := addr
-		if !common.IsHexAddress(addr) {
-			return nil, nil, fmt.Errorf("evm: scanner: invalid address %q: %w", addr, core.ErrInvalidInput)
-		}
-		account := common.HexToAddress(addr)
+	for i, addr := range addresses {
+		account := accounts[i]
 		g.Go(func() error {
 			var raw *big.Int
 			var readErr error
