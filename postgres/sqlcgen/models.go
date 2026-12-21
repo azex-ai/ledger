@@ -49,6 +49,7 @@ type BalanceCheckpoint struct {
 	LastEntryID      int64          `json:"last_entry_id"`
 	LastEntryAt      time.Time      `json:"last_entry_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
+	Version          int64          `json:"version"`
 }
 
 type BalanceSnapshot struct {

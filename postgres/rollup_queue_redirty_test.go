@@ -161,6 +161,10 @@ func TestRollupQueue_StaleWorkerCannotMarkOrReleaseReclaimedRow(t *testing.T) {
 // a writer carrying an OLDER snapshot (lower last_entry_id) must never regress a
 // fresher checkpoint. This protects against two rollup workers processing the
 // same dimension concurrently (possible once an enqueue re-dirties a claimed row).
+//
+// Since migration 034 the write is also conditional on the version the writer
+// read (2026-12-21 race audit F3): a writer whose base is no longer the stored
+// row is refused even when its watermark is higher. Both guards are pinned.
 func TestRollupQueue_CheckpointUpsertIsMonotonic(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
@@ -169,32 +173,45 @@ func TestRollupQueue_CheckpointUpsertIsMonotonic(t *testing.T) {
 	const holder = int64(300)
 	currency, class := seedRollupDimension(t, pool, "d")
 
+	read := func() *service.BalanceCheckpoint {
+		cp, err := adapter.GetCheckpoint(ctx, holder, currency, class)
+		require.NoError(t, err)
+		require.NotNil(t, cp)
+		return cp
+	}
+	write := func(balance, lastEntryID, expectedVersion int64) bool {
+		applied, err := adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+			AccountHolder: holder, CurrencyID: currency, ClassificationID: class,
+			Balance: decimal.NewFromInt(balance), LastEntryID: lastEntryID,
+		}, expectedVersion)
+		require.NoError(t, err)
+		return applied
+	}
+
 	// Fresh checkpoint at last_entry_id = 100.
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
-		AccountHolder: holder, CurrencyID: currency, ClassificationID: class,
-		Balance: decimal.NewFromInt(500), LastEntryID: 100,
-	}))
+	require.True(t, write(500, 100, 0))
+	v1 := read().Version
+	require.Equal(t, int64(1), v1)
+
+	// A second "first write" (a writer that also read no row) is refused.
+	assert.False(t, write(999, 120, 0), "a writer that read no row must not overwrite one that appeared since")
 
 	// Stale writer (older snapshot, last_entry_id = 50) must NOT regress it.
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
-		AccountHolder: holder, CurrencyID: currency, ClassificationID: class,
-		Balance: decimal.NewFromInt(250), LastEntryID: 50,
-	}))
-
-	cp, err := adapter.GetCheckpoint(ctx, holder, currency, class)
-	require.NoError(t, err)
-	require.NotNil(t, cp)
+	assert.False(t, write(250, 50, v1), "stale upsert must be refused")
+	cp := read()
 	assert.Equal(t, int64(100), cp.LastEntryID, "stale upsert must not regress last_entry_id")
 	assert.True(t, cp.Balance.Equal(decimal.NewFromInt(500)), "stale upsert must not regress balance")
 
-	// Fresher writer (last_entry_id = 150) advances it.
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
-		AccountHolder: holder, CurrencyID: currency, ClassificationID: class,
-		Balance: decimal.NewFromInt(750), LastEntryID: 150,
-	}))
-	cp, err = adapter.GetCheckpoint(ctx, holder, currency, class)
-	require.NoError(t, err)
-	require.NotNil(t, cp)
+	// Fresher writer (last_entry_id = 150) on the current version advances it.
+	require.True(t, write(750, 150, v1))
+	cp = read()
 	assert.Equal(t, int64(150), cp.LastEntryID, "fresher upsert must advance the checkpoint")
 	assert.True(t, cp.Balance.Equal(decimal.NewFromInt(750)), "fresher upsert must update balance")
+	assert.Equal(t, v1+1, cp.Version, "every write bumps the version")
+
+	// A writer still holding the old version is refused even with a higher
+	// watermark: its balance was computed on a base that is gone.
+	assert.False(t, write(1_000_000, 10_000, v1), "a write based on a superseded version must be refused")
+	cp = read()
+	assert.True(t, cp.Balance.Equal(decimal.NewFromInt(750)))
 }

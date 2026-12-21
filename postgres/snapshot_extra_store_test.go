@@ -53,14 +53,14 @@ func TestSnapshotExtraStore_MergeWithLive_SplicesTodayFromCheckpoint(t *testing.
 	// MergeWithLive reads the checkpoint, not derives a number independently.
 	curInternal := postgrestest.InternalID(t, pool, "currencies", deps.Currency)
 	clsInternal := postgrestest.InternalID(t, pool, "classifications", deps.MainWallet)
-	require.NoError(t, rollup.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+	insertCheckpoint(t, rollup, service.BalanceCheckpoint{
 		AccountHolder:    holder,
 		CurrencyID:       curInternal,
 		ClassificationID: clsInternal,
 		Balance:          decimal.NewFromInt(250),
 		LastEntryID:      0,
 		LastEntryAt:      time.Now().UTC(),
-	}))
+	})
 
 	got, err := extra.MergeWithLive(ctx, holder, deps.Currency, historicDay, today)
 	require.NoError(t, err)

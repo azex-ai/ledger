@@ -1,26 +1,59 @@
 -- name: GetBalanceCheckpoint :one
-SELECT account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at, updated_at
+SELECT account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at, updated_at, version
 FROM balance_checkpoints
 WHERE account_holder = $1 AND currency_id = $2 AND classification_id = $3;
 
--- name: UpsertBalanceCheckpoint :exec
--- Monotonic: only advance the checkpoint. last_entry_id is non-decreasing
--- (journal_entries.id is append-only), so a writer carrying an OLDER snapshot
--- (lower last_entry_id) must never overwrite a fresher checkpoint. Without this
--- guard, two rollup workers processing the same dimension concurrently (possible
--- once an enqueue re-dirties a claimed row) could let the slower/older writer
--- regress the checkpoint. Balances stay correct either way via the delta, but
--- the guard keeps the checkpoint from going stale.
+-- name: InsertBalanceCheckpoint :execrows
+-- The rollup worker's first write for a dimension: it read no checkpoint
+-- row, so it may only create one. If a row appeared since (another worker,
+-- or RebuildCheckpoint), the worker's arithmetic did not start from it and
+-- the write is refused -- 0 rows -- rather than merged. See
+-- UpdateBalanceCheckpoint for why the rollup write is conditional at all.
 INSERT INTO balance_checkpoints (account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at)
 VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (account_holder, currency_id, classification_id)
-DO UPDATE SET balance = $4, last_entry_id = $5, last_entry_at = $6, updated_at = now()
-WHERE balance_checkpoints.last_entry_id < EXCLUDED.last_entry_id;
+ON CONFLICT (account_holder, currency_id, classification_id) DO NOTHING;
+
+-- name: UpdateBalanceCheckpoint :execrows
+-- The rollup worker's write over a checkpoint it read: applies only if the
+-- row still carries the version the worker read (expected_version) -- an
+-- optimistic-concurrency check. Returns 0 rows when anyone wrote the row in
+-- between, and the worker drops its result.
+--
+-- Why the version and not just the watermark (2026-12-21 race audit F3,
+-- migration 034): the worker computes base.balance + delta(entries after
+-- base.last_entry_id). That result is right only on top of the base it
+-- read. A worker that read a poisoned checkpoint, lost its claim and
+-- stalled used to be stopped only by `last_entry_id <` -- but
+-- RebuildCheckpoint stores the classification's own max entry id while the
+-- worker's watermark spans every classification of the (holder, currency),
+-- so one later posting to a sibling classification let the stale write
+-- through and undid the repair. No watermark comparison can close that:
+-- after the rebuild, any later posting lifts a stale worker's watermark over
+-- whatever the rebuild wrote. The version can.
+--
+-- The monotonic predicate stays as a second, independent guard: with the
+-- version matched it always holds (the worker only writes when it found
+-- entries past base.last_entry_id), so it costs nothing and keeps a stale
+-- snapshot from ever regressing the watermark even if a future writer
+-- forgets to bump the version.
+UPDATE balance_checkpoints
+SET balance = sqlc.arg(balance),
+    last_entry_id = sqlc.arg(last_entry_id),
+    last_entry_at = sqlc.arg(last_entry_at),
+    updated_at = now(),
+    version = version + 1
+WHERE account_holder = sqlc.arg(account_holder)
+  AND currency_id = sqlc.arg(currency_id)
+  AND classification_id = sqlc.arg(classification_id)
+  AND version = sqlc.arg(expected_version)
+  AND last_entry_id < sqlc.arg(last_entry_id);
 
 -- name: RebuildBalanceCheckpoint :exec
--- Trusted-operator overwrite: unlike UpsertBalanceCheckpoint's monotonic
+-- Trusted-operator overwrite: unlike UpdateBalanceCheckpoint's monotonic
 -- guard (last_entry_id can only advance), this unconditionally replaces the
--- row. A poisoned checkpoint can have an arbitrary last_entry_id — including
+-- row. It bumps version like every checkpoint write, which is what makes a
+-- rollup worker that read the pre-rebuild row unable to write over the
+-- repair (UpdateBalanceCheckpoint's expected_version, migration 034). A poisoned checkpoint can have an arbitrary last_entry_id — including
 -- one higher than the true watermark — so the monotonic guard that protects
 -- the rollup worker's normal path would refuse the very fix meant to correct
 -- it. Only CheckpointIntegrityStore.RebuildCheckpoint calls this, and only
@@ -30,10 +63,11 @@ WHERE balance_checkpoints.last_entry_id < EXCLUDED.last_entry_id;
 INSERT INTO balance_checkpoints (account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (account_holder, currency_id, classification_id)
-DO UPDATE SET balance = $4, last_entry_id = $5, last_entry_at = $6, updated_at = now();
+DO UPDATE SET balance = $4, last_entry_id = $5, last_entry_at = $6, updated_at = now(),
+              version = balance_checkpoints.version + 1;
 
 -- name: GetBalanceCheckpoints :many
-SELECT account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at, updated_at
+SELECT account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at, updated_at, version
 FROM balance_checkpoints
 WHERE account_holder = $1 AND currency_id = $2;
 
@@ -256,7 +290,7 @@ GROUP BY je.account_holder, je.currency_id, je.classification_id
 ORDER BY je.account_holder, je.currency_id, je.classification_id;
 
 -- name: ListAllBalanceCheckpoints :many
-SELECT account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at, updated_at
+SELECT account_holder, currency_id, classification_id, balance, last_entry_id, last_entry_at, updated_at, version
 FROM balance_checkpoints
 ORDER BY account_holder, currency_id, classification_id;
 

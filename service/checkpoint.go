@@ -24,6 +24,11 @@ type BalanceCheckpoint struct {
 	LastEntryID      int64
 	LastEntryAt      time.Time
 	UpdatedAt        time.Time
+	// Version is the row version as read; every checkpoint write bumps it.
+	// A rollup write passes the Version of the base it read to
+	// CheckpointReadWriter.UpsertCheckpoint, which refuses the write if the
+	// row has changed since. Zero means "no row was read".
+	Version int64
 }
 
 // RollupQueueItem represents a pending rollup work item -- the same kind of

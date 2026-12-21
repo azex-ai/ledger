@@ -94,14 +94,14 @@ func TestJournalEntries_DuplicateIDAcrossPartitions_Rejected(t *testing.T) {
 	// what makes the attack this test attempts dangerous if it ever
 	// succeeded: both forged ids would fall at-or-below the watermark and
 	// be permanently invisible to GetBalance.
-	require.NoError(t, adapter.UpsertCheckpoint(ctx, service.BalanceCheckpoint{
+	insertCheckpoint(t, adapter, service.BalanceCheckpoint{
 		AccountHolder:    holder,
 		CurrencyID:       currencyID,
 		ClassificationID: walletID,
 		Balance:          decimal.NewFromInt(100),
 		LastEntryID:      debitEntryID,
 		LastEntryAt:      time.Now(),
-	}))
+	})
 
 	// 3. Attempt the forged pair -- same ids as the anchor entries, landing
 	// in a different (much older) partition -- AS ledger_app, the credential

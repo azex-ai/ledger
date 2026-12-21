@@ -87,9 +87,20 @@ func (m *mockCheckpointRW) GetCheckpoint(_ context.Context, holder, currencyID, 
 	return cp, nil
 }
 
-func (m *mockCheckpointRW) UpsertCheckpoint(_ context.Context, cp BalanceCheckpoint) error {
-	m.checkpoints[checkpointKey{cp.AccountHolder, cp.CurrencyID, cp.ClassificationID}] = &cp
-	return nil
+// UpsertCheckpoint mirrors the postgres adapter's conditional write: it
+// applies only when the stored row still has expectedVersion (0 = no row).
+func (m *mockCheckpointRW) UpsertCheckpoint(_ context.Context, cp BalanceCheckpoint, expectedVersion int64) (bool, error) {
+	key := checkpointKey{cp.AccountHolder, cp.CurrencyID, cp.ClassificationID}
+	var current int64
+	if existing := m.checkpoints[key]; existing != nil {
+		current = existing.Version
+	}
+	if current != expectedVersion {
+		return false, nil
+	}
+	cp.Version = current + 1
+	m.checkpoints[key] = &cp
+	return true, nil
 }
 
 type mockEntrySummer struct {
@@ -767,4 +778,65 @@ func TestRollup_ReportsQueueDepthOnAnEmptyTick(t *testing.T) {
 	require.Equal(t, []int64{0}, metrics.pendingRollups,
 		"pending must be reported as the zero it is, not left unwritten -- an un-emitted gauge goes stale on the "+
 			"dashboard rather than dropping to zero")
+}
+
+// rebuildingCheckpointRW stands in for RebuildCheckpoint landing between the
+// worker's read and its write: GetCheckpoint returns the (poisoned) row the
+// worker sees, then the stored row is replaced and its version bumped.
+type rebuildingCheckpointRW struct {
+	*mockCheckpointRW
+	repaired BalanceCheckpoint
+}
+
+func (m *rebuildingCheckpointRW) GetCheckpoint(ctx context.Context, holder, currencyID, classificationID int64) (*BalanceCheckpoint, error) {
+	cp, err := m.mockCheckpointRW.GetCheckpoint(ctx, holder, currencyID, classificationID)
+	if cp != nil {
+		read := *cp
+		repaired := m.repaired
+		repaired.Version = cp.Version + 1
+		m.checkpoints[checkpointKey{holder, currencyID, classificationID}] = &repaired
+		return &read, err
+	}
+	return cp, err
+}
+
+// 2026-12-21 race audit F3: when the checkpoint changed between the worker's
+// read and its write, the worker's base + delta is dropped -- the repaired
+// row survives -- and the item is neither marked processed nor counted as a
+// failure.
+func TestRollupService_DropsResultWhenCheckpointChangedSinceRead(t *testing.T) {
+	queue := &mockRollupQueuer{
+		items: []RollupQueueItem{{ID: 7, AccountHolder: 300, CurrencyID: 1, ClassificationID: 30}},
+	}
+	key := checkpointKey{300, 1, 30}
+	inner := newMockCheckpointRW()
+	inner.checkpoints[key] = &BalanceCheckpoint{
+		AccountHolder: 300, CurrencyID: 1, ClassificationID: 30,
+		Balance: decimal.NewFromInt(1099), LastEntryID: 5, Version: 3,
+	}
+	repaired := BalanceCheckpoint{
+		AccountHolder: 300, CurrencyID: 1, ClassificationID: 30,
+		Balance: decimal.NewFromInt(100), LastEntryID: 5,
+	}
+	cpRW := &rebuildingCheckpointRW{mockCheckpointRW: inner, repaired: repaired}
+	entries := &mockEntrySummer{
+		debitByClass: map[int64]decimal.Decimal{30: decimal.NewFromInt(2)},
+		maxEntryID:   9,
+		maxEntryAt:   time.Now(),
+	}
+	cls := &mockClassificationLister{
+		classifications: []ClassificationDim{{ID: 30, UID: "cls-30", Code: "asset", NormalSide: core.NormalSideDebit}},
+	}
+
+	svc := NewRollupService(queue, cpRW, entries, cls, core.NewEngine())
+	processed, err := svc.ProcessBatch(context.Background(), 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, processed)
+
+	got := inner.checkpoints[key]
+	require.NotNil(t, got)
+	assert.True(t, got.Balance.Equal(decimal.NewFromInt(100)), "the repaired row must survive, got %s", got.Balance)
+	assert.Equal(t, int64(4), got.Version)
+	assert.Empty(t, queue.processed, "a result that was dropped must not mark the item processed")
+	assert.Empty(t, queue.released, "a dropped result is not a failure")
 }

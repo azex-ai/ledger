@@ -185,18 +185,45 @@ func (a *RollupAdapter) GetCheckpoint(ctx context.Context, holder, currencyID, c
 		LastEntryID:      row.LastEntryID,
 		LastEntryAt:      row.LastEntryAt,
 		UpdatedAt:        row.UpdatedAt,
+		Version:          row.Version,
 	}, nil
 }
 
-func (a *RollupAdapter) UpsertCheckpoint(ctx context.Context, cp service.BalanceCheckpoint) error {
-	return a.q.UpsertBalanceCheckpoint(ctx, sqlcgen.UpsertBalanceCheckpointParams{
-		AccountHolder:    cp.AccountHolder,
-		CurrencyID:       cp.CurrencyID,
-		ClassificationID: cp.ClassificationID,
-		Balance:          decimalToNumeric(cp.Balance),
-		LastEntryID:      cp.LastEntryID,
-		LastEntryAt:      cp.LastEntryAt,
-	})
+// UpsertCheckpoint writes cp over the checkpoint the caller read, and only
+// over that one: expectedVersion is the Version of the row the caller read
+// (0 when it read none). Returns false, nil when the row changed in between
+// -- another rollup worker or RebuildCheckpoint wrote it -- and nothing was
+// written. See UpdateBalanceCheckpoint in queries/checkpoints.sql (2026-12-21
+// race audit F3).
+func (a *RollupAdapter) UpsertCheckpoint(ctx context.Context, cp service.BalanceCheckpoint, expectedVersion int64) (bool, error) {
+	var (
+		n   int64
+		err error
+	)
+	if expectedVersion == 0 {
+		n, err = a.q.InsertBalanceCheckpoint(ctx, sqlcgen.InsertBalanceCheckpointParams{
+			AccountHolder:    cp.AccountHolder,
+			CurrencyID:       cp.CurrencyID,
+			ClassificationID: cp.ClassificationID,
+			Balance:          decimalToNumeric(cp.Balance),
+			LastEntryID:      cp.LastEntryID,
+			LastEntryAt:      cp.LastEntryAt,
+		})
+	} else {
+		n, err = a.q.UpdateBalanceCheckpoint(ctx, sqlcgen.UpdateBalanceCheckpointParams{
+			AccountHolder:    cp.AccountHolder,
+			CurrencyID:       cp.CurrencyID,
+			ClassificationID: cp.ClassificationID,
+			Balance:          decimalToNumeric(cp.Balance),
+			LastEntryID:      cp.LastEntryID,
+			LastEntryAt:      cp.LastEntryAt,
+			ExpectedVersion:  expectedVersion,
+		})
+	}
+	if err != nil {
+		return false, fmt.Errorf("postgres: upsert checkpoint: %w", err)
+	}
+	return n == 1, nil
 }
 
 // --- EntrySummer ---
@@ -356,6 +383,7 @@ func (a *RollupAdapter) GetCheckpoints(ctx context.Context, holder, currencyID i
 			LastEntryID:      r.LastEntryID,
 			LastEntryAt:      r.LastEntryAt,
 			UpdatedAt:        r.UpdatedAt,
+			Version:          r.Version,
 		}
 	}
 	return result, nil
@@ -378,6 +406,7 @@ func (a *RollupAdapter) ListAllCheckpoints(ctx context.Context) ([]service.Balan
 			LastEntryID:      r.LastEntryID,
 			LastEntryAt:      r.LastEntryAt,
 			UpdatedAt:        r.UpdatedAt,
+			Version:          r.Version,
 		}
 	}
 	return result, nil

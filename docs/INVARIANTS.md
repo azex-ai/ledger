@@ -1772,7 +1772,7 @@ attacker with DB write access can set it to any value. Three things follow:
    checkpoint snapshot in memory could otherwise re-clobber the fix the
    moment its write lands), recomputes from entry 0, and unconditionally
    overwrites the checkpoint row (`RebuildBalanceCheckpoint`, which — unlike
-   `UpsertBalanceCheckpoint` — has no monotonic `last_entry_id` guard, because
+   the rollup worker's `UpdateBalanceCheckpoint` — has no monotonic `last_entry_id` guard, because
    that guard is exactly what makes an ordinary upsert unable to repair a
    checkpoint whose `last_entry_id` was tampered to look "ahead" of the true
    watermark). Detection (reconcile's `checkpoint_balance`,
@@ -1790,7 +1790,32 @@ attacker with DB write access can set it to any value. Three things follow:
    `ledger_block_mutation()` no-UPDATE/no-DELETE guard 018 put on
    `journals`/`journal_entries`) — a repair can never commit without leaving
    forensic evidence, and the evidence can never exist without the repair
-   having happened.
+   having happened. **A repair also cannot be undone by a rollup worker that
+   read the checkpoint before it.** Every checkpoint write bumps
+   `balance_checkpoints.version` (migration 034), and the rollup worker's
+   write applies only when the row still carries the version it read
+   (`service.CheckpointReadWriter.UpsertCheckpoint`'s `expectedVersion`;
+   `InsertBalanceCheckpoint` when it read no row, `UpdateBalanceCheckpoint`
+   otherwise). The pending-item precondition above cannot see a worker that
+   has already lost its queue item — a re-dirty, an expired lease, or
+   `ResetRollupClaim` hands the item to another worker while the first is
+   still running — so the version is what keeps that worker's
+   poisoned-base-plus-delta off the repaired row. A refused write is dropped,
+   not retried: the checkpoint is a cache, the delta keeps balances exact,
+   and the next rollup starts from the current row. That is what lets the
+   `checkpoint_rebuilds` row keep meaning "the checkpoint holds this value
+   now" rather than "it held it for a moment".
+
+   > Gap closed 2026-12-21 (race audit F3). The rollup write was guarded
+   > only by `last_entry_id <`. `RebuildCheckpoint` stores the
+   > classification's own max entry id; the worker's watermark is the max
+   > over every classification of the `(holder, currency)`. A stalled worker
+   > that had read the poisoned row needed only one later posting to a
+   > sibling classification to clear the guard, and wrote 1101 over a
+   > repaired 102 while `checkpoint_rebuilds` recorded the repair as done.
+   > Aligning the two watermarks would not have closed it: after a rebuild,
+   > any later posting lifts a stale worker's watermark over whatever the
+   > rebuild wrote.
 3. **`system_rollups` and `balance_snapshots` must be checked against entries
    directly, never against checkpoints as an "independent" basis.**
    `SystemRollupService.RefreshSystemRollups` populates `system_rollups` via
@@ -1824,6 +1849,11 @@ effect of running reconcile.
   `RecomputeCheckpointFromEntries` and `RebuildBalanceCheckpoint`
   (`postgres/sql/queries/integrity_checkpoint.sql`,
   `postgres/sql/queries/checkpoints.sql`).
+- `balance_checkpoints.version` (migration `034`) + the conditional rollup
+  write: `postgres.RollupAdapter.UpsertCheckpoint` (`InsertBalanceCheckpoint`
+  / `UpdateBalanceCheckpoint` in `postgres/sql/queries/checkpoints.sql`),
+  called by `service.RollupService.ProcessBatch` with the version of the
+  base it read; `RebuildBalanceCheckpoint` bumps the version too.
 - `checkpoint_rebuilds` table (migration `050`) + `InsertCheckpointRebuildAudit`
   (`postgres/sql/queries/integrity_checkpoint.sql`), written atomically with
   `RebuildBalanceCheckpoint` inside the same transaction;
@@ -1855,6 +1885,16 @@ effect of running reconcile.
 - `postgres.TestCheckpointIntegrity_RebuildCheckpoint_RecordsAuditRow` (the
   before/after balances and drift land in `checkpoint_rebuilds`, matching the
   injected poison amount)
+- `postgres.TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerCannotRepoison`
+  (a rollup worker reads the poisoned row and stalls, loses its claim, a
+  sibling classification gets a larger entry id, the checkpoint is rebuilt,
+  then the worker finishes: the repaired balance and the audit row's
+  `new_balance` still match the checkpoint) and its control
+  `postgres.TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerControl_SameClassOnly`
+- `postgres.TestRollupQueue_CheckpointUpsertIsMonotonic` (both guards on the
+  rollup write: a lower watermark and a superseded version are each refused)
+- `service.TestRollupService_DropsResultWhenCheckpointChangedSinceRead` (a
+  refused write leaves the item unmarked and is not counted as a failure)
 - `postgres.TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly` (`UPDATE`
   and `DELETE` against `checkpoint_rebuilds` are both rejected)
 - `service.TestFullReconciliation_Check2ResumesAcrossRuns` (DB-backed: a

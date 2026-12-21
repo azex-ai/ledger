@@ -29,7 +29,14 @@ type RollupQueuer interface {
 // CheckpointReadWriter provides checkpoint read/write operations.
 type CheckpointReadWriter interface {
 	GetCheckpoint(ctx context.Context, holder, currencyID, classificationID int64) (*BalanceCheckpoint, error)
-	UpsertCheckpoint(ctx context.Context, cp BalanceCheckpoint) error
+	// UpsertCheckpoint writes cp only if the stored checkpoint still has
+	// expectedVersion -- the Version of the checkpoint the caller read, or 0
+	// if it read none. It returns false, nil when the row changed in between
+	// and nothing was written. The rollup result is base + delta, valid only
+	// on top of the base it was computed from; a write over any other row
+	// (say, one RebuildCheckpoint just repaired) would replace it with
+	// arithmetic done on a value that is no longer there.
+	UpsertCheckpoint(ctx context.Context, cp BalanceCheckpoint, expectedVersion int64) (bool, error)
 }
 
 // EntrySummer sums journal entries for rollup computation.
@@ -208,10 +215,11 @@ func (s *RollupService) processItem(
 	}
 
 	var currentBalance decimal.Decimal
-	var sinceEntryID int64
+	var sinceEntryID, baseVersion int64
 	if cp != nil {
 		currentBalance = cp.Balance
 		sinceEntryID = cp.LastEntryID
+		baseVersion = cp.Version
 	}
 
 	// Sum entries since the last checkpoint
@@ -310,21 +318,42 @@ func (s *RollupService) processItem(
 		s.metrics.BalanceDrift(classCode, currencyUID, drift)
 	}
 
-	// Upsert checkpoint
-	if err := s.checkpoints.UpsertCheckpoint(ctx, BalanceCheckpoint{
+	// Upsert checkpoint, conditional on the base we read still being the
+	// stored row (2026-12-21 race audit F3). If it is not, someone wrote the
+	// row after our read: another worker that took this item over, or
+	// RebuildCheckpoint repairing it. Our newBalance is base + delta on a
+	// base that is gone, so it is dropped. Nothing is lost: the checkpoint is
+	// a cache of entries, balance reads stay exact through the delta, and the
+	// writer that got there first owns the dimension now. We do not mark the
+	// item processed either -- a row that changed under us means we no
+	// longer own the claim in every path that can change it (a takeover
+	// changes the claim token, a rebuild requires no pending item), and if
+	// we somehow still did, the claim lease expiring hands the item to the
+	// next batch, which starts from the current row.
+	applied, err := s.checkpoints.UpsertCheckpoint(ctx, BalanceCheckpoint{
 		AccountHolder:    item.AccountHolder,
 		CurrencyID:       item.CurrencyID,
 		ClassificationID: item.ClassificationID,
 		Balance:          newBalance,
 		LastEntryID:      maxEntryID,
 		LastEntryAt:      maxEntryAt,
-	}); err != nil {
+	}, baseVersion)
+	if err != nil {
 		return fmt.Errorf("service: rollup: upsert checkpoint: %w", err)
+	}
+	if !applied {
+		s.logger.Info("service: rollup: checkpoint changed since it was read; result dropped",
+			"holder", item.AccountHolder,
+			"currency_id", item.CurrencyID,
+			"classification_id", item.ClassificationID,
+			"base_version", baseVersion,
+		)
+		return nil
 	}
 
 	// Mark processed (claim-token scoped). If the claim was lost to a concurrent
 	// re-dirty or re-claim, marked is false: our checkpoint upsert above was still
-	// valid (it is monotonic), but the rightful owner will reprocess this row, so
+	// valid (it was written over the exact row we read), but the rightful owner will reprocess this row, so
 	// we skip the coalesced-enqueue recovery and return without releasing (the
 	// caller only releases on a returned error, which we must not raise here).
 	marked, err := s.queue.MarkRollupProcessed(ctx, item.ID, item.ClaimedUntil)

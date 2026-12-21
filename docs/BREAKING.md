@@ -38,6 +38,34 @@ use at least 1.27.5 and rebuild the host executable. The repository's
 `go.work` recommends Go 1.27.5. Consumers who import a module directly use
 their own toolchain settings.
 
+### service.CheckpointReadWriter.UpsertCheckpoint
+
+The signature is now `UpsertCheckpoint(ctx, cp, expectedVersion int64)
+(bool, error)`. `expectedVersion` is the `Version` of the checkpoint you read
+before computing `cp`, or 0 if you read none. Return `false, nil` without
+writing when the stored row no longer has that version. Custom
+implementations must bump the version on every write. The postgres adapter
+(`postgres.RollupAdapter.UpsertCheckpoint`) does this. Callers that write
+checkpoints directly pass the version they read and handle `false`; the
+rollup worker drops its result in that case. `service.BalanceCheckpoint`
+gains a `Version` field.
+
+### balance_checkpoints.version (migration 034)
+
+Run migration 034. It adds `balance_checkpoints.version BIGINT NOT NULL
+DEFAULT 1`. Existing rows start at version 1. Anything that writes
+`balance_checkpoints` outside this library must bump `version`. Otherwise a
+rollup worker that read the row earlier can still write over that change.
+
+### period_closes ordering (migration 033)
+
+The active close line is the period close with the highest `id`, which is
+the one that committed last. `created_at` no longer decides it. Run migration
+033. It changes `period_closes.created_at` to default to `clock_timestamp()`
+and drops `idx_period_closes_created`. Existing rows are not rewritten. A
+history in which a close committed after another one that started later now
+reports the later-committed line as active, as it should have been.
+
 ### Service.RunInTxWithOptions
 
 Balance-locking writes now require statement-level snapshots. Hosts using
