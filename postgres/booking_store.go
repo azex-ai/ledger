@@ -266,7 +266,7 @@ func (s *BookingStore) transitionWithQueries(ctx context.Context, qtx *sqlcgen.Q
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("postgres: transition: booking %q: %w", input.BookingUID, core.ErrNotFound)
 		}
-		return nil, fmt.Errorf("postgres: transition: get booking %q: %w", input.BookingUID, err)
+		return nil, fmt.Errorf("postgres: transition: get booking %q: %w", input.BookingUID, normalizeStoreError(err))
 	}
 
 	// Durable idempotency (I-3, mandatory -- TransitionInput.Validate already

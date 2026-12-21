@@ -111,7 +111,7 @@ func (s *AccountPolicyStore) setPolicyWithQueries(ctx context.Context, q *sqlcge
 	hadBefore := true
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("postgres: set account policy: load existing: %w", err)
+			return nil, fmt.Errorf("postgres: set account policy: load existing: %w", normalizeStoreError(err))
 		}
 		hadBefore = false
 	}
