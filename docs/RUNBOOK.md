@@ -1640,12 +1640,15 @@ add-on) governs what happens next. **`manual` is the default.**
    reorg — do not act on one source alone.
    ```bash
    # The queue, oldest first: kind, booking_uid, chain_id, tx_hash,
-   # journal_uid, detected_at, last_seen_at.
+   # journal_uid, detected_at, last_seen_at, and the observation state:
+   # tx_included (is the tx on chain, as this deployment last saw it),
+   # state_version, state_changed_at.
    ledger-cli reorgs list
    ```
    ```sql
    -- Or the same anomaly joined to the booking it names.
    SELECT r.kind, r.tx_hash, r.detected_at, r.last_seen_at,
+          r.tx_included, r.state_version, r.state_changed_at,
           b.uid, b.account_holder, b.currency_id, b.amount, b.status, b.channel_ref
    FROM deposit_reorgs r
    JOIN bookings b ON b.uid = r.booking_uid
@@ -1677,15 +1680,21 @@ add-on) governs what happens next. **`manual` is the default.**
    operator says what was done about it.
    ```bash
    ledger-cli reorgs resolve --booking-uid <uid> --kind deep_reorg \
-     --last-seen-at <last_seen_at from reorgs list> \
+     --state-version <state_version from reorgs list> \
      --note "reversed journal <uid>, verified absent on <explorer/second RPC>"
    ```
    `--note` is required: it is the only record of why an alert stopped
    firing, and "we looked at it" must be distinguishable from "somebody
-   silenced it". `--last-seen-at` is required too. Copy it exactly from
-   `reorgs list` for the row you decided on. If the recheck has observed the
-   anomaly again since then, the close-out is refused (`conflict`) and the
-   row stays open: re-list, check the new observation, and resolve again. A
+   silenced it". `--state-version` is required too. Copy it from
+   `reorgs list` for the row you decided on. It moves only when the recheck
+   records the opposite conclusion about the transaction (`tx_included`
+   flips: back on chain, or gone again); the recheck re-observing the same
+   thing every tick moves `last_seen_at` but not `state_version`, so taking
+   your time between list and resolve is fine. If it did flip since you
+   listed, the close-out is refused (`conflict`) and the row stays open:
+   re-list, look at the new `tx_included`, and decide again. A run of
+   conflicts on one row means the reader is flapping (a lagging node
+   answering "not found"), which is itself worth fixing before closing. A
    second `resolve` on an anomaly that is already closed affects zero rows
    and reports not-found rather than overwriting the first operator's note.
    Once the booking's journal is **fully** reversed, later detections of the

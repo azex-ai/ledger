@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -73,7 +72,7 @@ func TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled(t *testin
 		t.Helper()
 		r, ok := openReorgFor(t, store, bookingUID, kind)
 		require.True(t, ok, "expected an open %s row for %s", kind, bookingUID)
-		require.NoError(t, store.ResolveReorg(ctx, kind, bookingUID, note, r.LastSeenAt))
+		require.NoError(t, store.ResolveReorg(ctx, kind, bookingUID, note, r.StateVersion))
 	}
 
 	t.Run("deep reorg, credit not reversed: reopens", func(t *testing.T) {
@@ -143,13 +142,51 @@ func TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled(t *testin
 	})
 }
 
-// TestDepositReorgStore_ResolveRefusesAViewTheRecheckHasOvertaken: the
-// operator lists the queue, the recheck observes the anomaly again, then the
-// operator resolves from what they listed. Their decision predates the newest
-// observation, so the close-out is refused with ErrConflict and the row stays
-// open -- they re-list and decide again. Resolving with the current
-// last_seen_at succeeds.
-func TestDepositReorgStore_ResolveRefusesAViewTheRecheckHasOvertaken(t *testing.T) {
+// TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange pins
+// review-deposit R-1. The operator lists the queue, a recheck tick observes
+// the anomaly again with the SAME conclusion (tx still off chain -- what the
+// recheck does to every open deep reorg, every interval), then the operator
+// resolves from what they listed. Nothing they decided on has changed, so
+// the close-out must go through. The compare-and-set used to be on
+// last_seen_at, which every such tick advances, so under normal operation a
+// close-out was refused whenever a tick fell between list and resolve.
+//
+// Falsification: compare ResolveDepositReorg on last_seen_at again (or let
+// RecordDepositReorg move state_version).
+func TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange(t *testing.T) {
+	pool := postgrestest.SetupDB(t)
+	ctx := context.Background()
+	store := postgres.NewDepositReorgStore(pool)
+
+	const booking = "0192f000-0000-7000-8000-0000000f5a21"
+	require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xr1", ""))
+	listed, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	require.True(t, ok)
+	require.False(t, listed.TxIncluded, "an episode opens on a miss")
+
+	// Recheck ticks: still off chain.
+	for range 3 {
+		require.NoError(t, store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, false))
+		require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xr1", ""))
+	}
+	current, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	require.True(t, ok)
+	assert.True(t, current.LastSeenAt.After(listed.LastSeenAt), "every detection still advances last_seen_at strictly")
+	assert.Equal(t, listed.StateVersion, current.StateVersion, "the same conclusion again is not new evidence")
+
+	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "reversed per RUNBOOK §12", listed.StateVersion),
+		"the recheck saw nothing new; the operator's close-out must go through")
+	_, ok = openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	assert.False(t, ok)
+}
+
+// TestDepositReorgStore_ResolveRefusedWhenTheConclusionFlipped: the operator
+// lists the queue, the recheck then records the OPPOSITE conclusion (the tx
+// came back on chain), and the operator resolves from what they listed.
+// Their decision predates the newest evidence, so the close-out is refused
+// with ErrConflict and the row stays open -- they re-list and decide again.
+// Resolving with the current state_version succeeds.
+func TestDepositReorgStore_ResolveRefusedWhenTheConclusionFlipped(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -159,71 +196,168 @@ func TestDepositReorgStore_ResolveRefusesAViewTheRecheckHasOvertaken(t *testing.
 	listed, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
 	require.True(t, ok)
 
-	require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf5e", ""))
+	require.NoError(t, store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, true))
 
-	err := store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "false alarm", listed.LastSeenAt)
+	err := store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "reversed", listed.StateVersion)
 	require.ErrorIs(t, err, core.ErrConflict)
 	current, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
 	require.True(t, ok, "a refused close-out leaves the anomaly open")
-	assert.True(t, current.LastSeenAt.After(listed.LastSeenAt), "every detection must advance last_seen_at strictly")
+	assert.Equal(t, listed.UID, current.UID)
+	assert.True(t, current.TxIncluded)
+	assert.NotEqual(t, listed.StateVersion, current.StateVersion, "a flip moves the version")
+	assert.False(t, current.StateChangedAt.Before(listed.StateChangedAt))
 
-	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "false alarm", current.LastSeenAt))
+	// The same conclusion again does not move it a second time.
+	require.NoError(t, store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, true))
+	again, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	require.True(t, ok)
+	assert.Equal(t, current.StateVersion, again.StateVersion)
+
+	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "false alarm: tx back on chain", current.StateVersion))
 	_, ok = openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
 	assert.False(t, ok)
 
-	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "again", current.LastSeenAt)
+	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "again", current.StateVersion)
 	assert.ErrorIs(t, err, core.ErrNotFound, "nothing open is still ErrNotFound, not ErrConflict")
 
-	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "no view", time.Time{})
-	assert.ErrorIs(t, err, core.ErrInvalidInput, "a close-out must name the observation it was decided on")
+	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "no view", 0)
+	assert.ErrorIs(t, err, core.ErrInvalidInput, "a close-out must name the observation state it was decided on")
+
+	// An observation on a booking with nothing open writes nothing.
+	require.NoError(t, store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, false))
+	rows := reorgRowsFor(t, pool, booking, core.ReorgKindDeepReorg)
+	require.Len(t, rows, 1)
+	assert.False(t, rows[0].IsOpen())
 }
 
-// TestDepositReorgStore_ConcurrentResolveAndRecheckNeverSwallowsAnomaly
-// races an operator's resolve against a recheck tick that observes the same
-// (unreversed) anomaly again. Whichever commits first, the anomaly must end
-// up on the open queue: recheck first -> the resolve's view is stale and is
-// refused; resolve first -> the detection opens a new row.
-func TestDepositReorgStore_ConcurrentResolveAndRecheckNeverSwallowsAnomaly(t *testing.T) {
+// TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne:
+// state_version comes from one table-wide sequence, so the version an
+// operator copied for an episode that has since been closed (by someone
+// else) and reopened cannot close the new episode they never looked at.
+func TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne(t *testing.T) {
+	pool := postgrestest.SetupDB(t)
+	ctx := context.Background()
+	store := postgres.NewDepositReorgStore(pool)
+
+	const booking = "0192f000-0000-7000-8000-0000000f5a31"
+	require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xep", ""))
+	first, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	require.True(t, ok)
+	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "closed by A", first.StateVersion))
+
+	require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xep", ""))
+	second, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	require.True(t, ok)
+	require.NotEqual(t, first.UID, second.UID)
+	require.NotEqual(t, first.StateVersion, second.StateVersion)
+
+	err := store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "closed by B from a stale listing", first.StateVersion)
+	require.ErrorIs(t, err, core.ErrConflict)
+	_, ok = openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+	assert.True(t, ok)
+}
+
+// TestDepositReorgStore_ConcurrentResolveAndRecheck races an operator's
+// resolve against a recheck tick, in the two shapes that matter.
+//
+// Flip (F5): the row last recorded the tx back on chain, the operator closes
+// it as a false alarm from that view, and the recheck concurrently sees the
+// tx gone again (observation, then detection -- recheckOpenAnomalies'
+// order). Whichever commits first, the anomaly must end up on the open
+// queue: recheck first -> the resolve's view is stale and is refused;
+// resolve first -> the detection opens a new episode.
+//
+// No change (R-1): the recheck sees the same conclusion the operator decided
+// on. The close-out must succeed in every round, whichever commits first.
+func TestDepositReorgStore_ConcurrentResolveAndRecheck(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
 
 	const rounds = 30
-	var refused, reopened int
-	for i := range rounds {
-		booking := fmt.Sprintf("0192f000-0000-7000-8000-0000000f%04x", 0x5c00+i)
-		require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf5f", ""))
-		listed, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
-		require.True(t, ok)
+	t.Run("conclusion flips: never swallowed", func(t *testing.T) {
+		var refused, reopened int
+		for i := range rounds {
+			booking := fmt.Sprintf("0192f000-0000-7000-8000-0000000f%04x", 0x5c00+i)
+			require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf5f", ""))
+			require.NoError(t, store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, true))
+			listed, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+			require.True(t, ok)
+			require.True(t, listed.TxIncluded)
 
-		var (
-			wg         sync.WaitGroup
-			start      = make(chan struct{})
-			resolveErr error
-			recordErr  error
-		)
-		wg.Go(func() {
-			<-start
-			resolveErr = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "false alarm", listed.LastSeenAt)
-		})
-		wg.Go(func() {
-			<-start
-			recordErr = store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf5f", "")
-		})
-		close(start)
-		wg.Wait()
+			var (
+				wg         sync.WaitGroup
+				start      = make(chan struct{})
+				resolveErr error
+				recheckErr error
+			)
+			wg.Go(func() {
+				<-start
+				resolveErr = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "false alarm: tx back on chain", listed.StateVersion)
+			})
+			wg.Go(func() {
+				<-start
+				if err := store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, false); err != nil {
+					recheckErr = err
+					return
+				}
+				recheckErr = store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf5f", "")
+			})
+			close(start)
+			wg.Wait()
 
-		require.NoError(t, recordErr)
-		if resolveErr != nil {
-			require.ErrorIs(t, resolveErr, core.ErrConflict, "round %d", i)
-			refused++
-		} else {
-			reopened++
+			require.NoError(t, recheckErr)
+			if resolveErr != nil {
+				require.ErrorIs(t, resolveErr, core.ErrConflict, "round %d", i)
+				refused++
+			} else {
+				reopened++
+			}
+			open, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+			require.True(t, ok, "round %d: the tx left the chain again and the anomaly must still be on the open queue (resolve err=%v)", i, resolveErr)
+			assert.False(t, open.TxIncluded, "round %d", i)
 		}
-		_, ok = openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
-		require.True(t, ok, "round %d: the anomaly was observed again and must still be on the open queue (resolve err=%v)", i, resolveErr)
-	}
-	// Which side won is up to the scheduler; both outcomes are asserted
-	// above. Logged so a run shows which orderings it actually exercised.
-	t.Logf("rounds=%d recheck-first (resolve refused)=%d resolve-first (new episode opened)=%d", rounds, refused, reopened)
+		t.Logf("rounds=%d recheck-first (resolve refused)=%d resolve-first (new episode opened)=%d", rounds, refused, reopened)
+	})
+
+	t.Run("conclusion unchanged: close-out always goes through", func(t *testing.T) {
+		var reopened int
+		for i := range rounds {
+			booking := fmt.Sprintf("0192f000-0000-7000-8000-0000000f%04x", 0x5d00+i)
+			require.NoError(t, store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf60", ""))
+			listed, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg)
+			require.True(t, ok)
+
+			var (
+				wg         sync.WaitGroup
+				start      = make(chan struct{})
+				resolveErr error
+				recheckErr error
+			)
+			wg.Go(func() {
+				<-start
+				resolveErr = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, booking, "reversed per RUNBOOK §12", listed.StateVersion)
+			})
+			wg.Go(func() {
+				<-start
+				if err := store.RecordReorgObservation(ctx, core.ReorgKindDeepReorg, booking, false); err != nil {
+					recheckErr = err
+					return
+				}
+				recheckErr = store.RecordReorg(ctx, core.ReorgKindDeepReorg, booking, 1, "0xf60", "")
+			})
+			close(start)
+			wg.Wait()
+
+			require.NoError(t, recheckErr)
+			require.NoError(t, resolveErr, "round %d: the recheck saw the same conclusion; the close-out must not be refused", i)
+			// Resolve-first rounds reopen a new episode (not fully reversed:
+			// RecordDepositReorg's reopen rule), which is the documented
+			// noise R-3 is about -- not a refusal.
+			if _, ok := openReorgFor(t, store, booking, core.ReorgKindDeepReorg); ok {
+				reopened++
+			}
+		}
+		t.Logf("rounds=%d resolve-first (re-detection opened a new episode)=%d", rounds, reopened)
+	})
 }

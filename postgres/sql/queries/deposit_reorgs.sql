@@ -3,9 +3,12 @@
 --
 --   * An OPEN row for (booking_uid, kind) exists: bump its last_seen_at,
 --     strictly -- never to a value <= the current one, even when two
---     detections share a transaction timestamp -- because
---     ResolveDepositReorg's compare-and-set reads "last_seen_at moved" as
---     "observed again since the operator looked".
+--     detections share a transaction timestamp -- so "still observed" stays
+--     distinguishable from "nobody has looked". It does NOT touch the row's
+--     observation state (tx_included / state_version): seeing the same
+--     thing again is not new evidence, and ResolveDepositReorg's
+--     compare-and-set is on state_version (review-deposit R-1). Flips are
+--     recorded by RecordDepositReorgObservation.
 --   * No open row: open a new one. That includes the case where an operator
 --     already resolved an earlier episode: the anomaly is observable again,
 --     and a resolved row is invisible to HasOpenReorg / ListOpenReorgs, so a
@@ -59,18 +62,41 @@ WHERE resolved_at <= 'epoch'
 ORDER BY id ASC
 LIMIT $1;
 
+-- name: RecordDepositReorgObservation :execrows
+-- Records the conclusion of one recheck of an OPEN anomaly: is its
+-- transaction on the canonical chain. Only a FLIP writes anything -- it sets
+-- tx_included, draws a new state_version and stamps state_changed_at. The
+-- same conclusion again affects zero rows, so a recheck tick that saw
+-- nothing new cannot invalidate an operator's pending close-out
+-- (review-deposit R-1), while one that saw the opposite does (F5).
+-- Resolved episodes are history and are never touched.
+UPDATE deposit_reorgs
+SET tx_included      = sqlc.arg(tx_included)::boolean,
+    state_version    = nextval('deposit_reorgs_state_version_seq'),
+    state_changed_at = now()
+WHERE booking_uid = sqlc.arg(booking_uid)::uuid
+  AND kind = sqlc.arg(kind)::text
+  AND resolved_at <= 'epoch'
+  AND tx_included <> sqlc.arg(tx_included)::boolean;
+
 -- name: ResolveDepositReorg :execrows
 -- Closing out is idempotent by being conditional on the row still being
 -- open: a second resolve affects zero rows instead of overwriting the first
 -- operator's timestamp and note.
 --
--- It is also a compare-and-set on last_seen_at (F5): the operator passes the
--- last_seen_at they decided on, and a row the recheck has observed again
--- since then is not closed -- their decision predates the newest evidence.
--- Zero rows; the store tells "nothing open" from "seen since" apart.
+-- It is also a compare-and-set on the observation state (F5): the operator
+-- passes the state_version of the row they decided on, and if the recheck
+-- has since recorded the opposite conclusion (on chain <-> off chain) the
+-- version moved and the row is not closed -- their decision predates the
+-- newest evidence. Equality, not <=: the version names exactly which
+-- (episode, conclusion) the decision was about, and versions come from one
+-- table-wide sequence, so one copied from an older episode never matches a
+-- newer one. Repeated detections of the same conclusion leave the version
+-- alone (R-1). Zero rows; the store tells "nothing open" from "state moved"
+-- apart.
 UPDATE deposit_reorgs
 SET resolved_at = now(), resolution = sqlc.arg(resolution)::text
 WHERE booking_uid = sqlc.arg(booking_uid)::uuid
   AND kind = sqlc.arg(kind)::text
   AND resolved_at <= 'epoch'
-  AND last_seen_at <= sqlc.arg(seen_last_seen_at)::timestamptz;
+  AND state_version = sqlc.arg(seen_state_version)::bigint;

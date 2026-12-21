@@ -72,15 +72,30 @@ including case variants of the field name, return HTTP 400.
 Pass a nonzero holder and a currency UID. Queries with incomplete filters
 stay disabled. Use the same page size on the server and client for hydration.
 
-### `postgres.DepositReorgStore.ResolveReorg` takes the `last_seen_at` it was decided on; `ledger-cli reorgs resolve` needs `--last-seen-at`
+### `postgres.DepositReorgStore.ResolveReorg` takes the `state_version` it was decided on; `ledger-cli reorgs resolve` needs `--state-version`; `service.ReorgRecorder` gains `RecordReorgObservation`
 
-`ResolveReorg(ctx, kind, bookingUID, resolution, seenLastSeenAt time.Time)`.
-Pass the `LastSeenAt` of the row you decided on, as returned by
-`ListOpenReorgs`. If the recheck has observed the anomaly again since, the
-call returns `core.ErrConflict` and the row stays open. Re-list and decide
-again. A zero time is `core.ErrInvalidInput`. Nothing open is still
-`core.ErrNotFound`. On the CLI, add `--last-seen-at <RFC3339>` copied from
+`ResolveReorg(ctx, kind, bookingUID, resolution, seenStateVersion int64)`.
+Pass the `StateVersion` of the row you decided on, as returned by
+`ListOpenReorgs`. It changes only when the recheck records the opposite
+conclusion about the transaction (on chain <-> off chain); repeated
+detections of the same conclusion leave it alone, so a close-out goes
+through unless what it was decided on has flipped. If it has, the call
+returns `core.ErrConflict` and the row stays open: re-list and decide again.
+The comparison is exact, and versions are unique across all rows, so a
+version copied from an older episode never closes a newer one. A
+non-positive version is `core.ErrInvalidInput`. Nothing open is still
+`core.ErrNotFound`. On the CLI, add `--state-version <N>` copied from
 `reorgs list`.
+
+`core.DepositReorg` gains `TxIncluded`, `StateVersion` and `StateChangedAt`
+(JSON `tx_included`, `state_version`, `state_changed_at`).
+
+`service.ReorgRecorder` gains
+`RecordReorgObservation(ctx, kind, bookingUID string, txIncluded bool) error`,
+called by the recheck on every observation of an open anomaly; only a flip of
+the conclusion is written. `postgres.DepositReorgStore` implements it. A
+custom `ReorgRecorder` must add it: without flips recorded, a close-out
+decided on "tx back on chain" cannot be refused when the tx leaves again.
 
 Behaviour, with migration 033 (`033_deposit_reorgs_reopen`, run it with the
 release): a detection after a close-out now opens a **new** `deposit_reorgs`
@@ -89,7 +104,9 @@ only exception is a deep reorg whose journal is fully reversed. One booking
 can therefore have several rows, at most one of them open. Code that read
 `(booking_uid, kind)` as a unique key over all rows must filter on
 `resolved_at <= 'epoch'` or pick the newest row. `RecordReorg` advances
-`last_seen_at` strictly on every detection. Migration 033's down script fails
+`last_seen_at` strictly on every detection; that column is no longer what a
+close-out is compared against. Migration 033 also adds `tx_included`,
+`state_version` (own sequence) and `state_changed_at`. Migration 033's down script fails
 once any `(booking, kind)` has two rows; it does not delete close-out
 history. See I-63.
 
@@ -111,8 +128,9 @@ expired deposit" must stop: a release is not tied to one deposit. See I-72.
 `ListPendingJournalsOlderThanParams` / `ListPendingJournalsOlderThanRow`) is
 replaced by `ListPendingExpiryCandidates` and `GetPendingExpiryState`.
 `sqlcgen.Queries.RecordDepositReorg` returns `(int64, error)`; its params gain
-`Handled`. `sqlcgen.ResolveDepositReorgParams` gains `SeenLastSeenAt`. New:
-`JournalFullyReversed`. Use the `postgres` store methods instead.
+`Handled`. `sqlcgen.ResolveDepositReorgParams` gains `SeenStateVersion`.
+`sqlcgen.DepositReorg` gains `TxIncluded`, `StateVersion`, `StateChangedAt`.
+New: `JournalFullyReversed`, `RecordDepositReorgObservation`. Use the `postgres` store methods instead.
 
 ### Generated PostgreSQL queries
 

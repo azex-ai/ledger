@@ -6867,7 +6867,10 @@ a hole exactly where forensics needs it most.
 a chain reader is configured; the recheck path records
 `core.ReorgKindDeepReorg` anomalies through it before alerting;
 `service.WithReorgRecheckWindow` only bounds how long the booking is
-re-examined, never how long the record is kept.
+re-examined, never how long the record is kept. The close-out half:
+`postgres.DepositReorgStore.ResolveReorg` (compare-and-set on
+`state_version`) and `postgres.DepositReorgStore.RecordReorgObservation`
+(writes only a flip), migration 033.
 
 **Pinned by**:
 - `service.TestOnchain_ReorgRecheck_AnomalyOutlivesTheRecheckWindow` -- the
@@ -6887,25 +6890,53 @@ fully reversed (reversal journals summing to its whole amount): that is the
 RUNBOOK §12 end state, in which the transaction stays off chain and the
 recheck keeps saying so until the booking leaves its window. A partial
 reversal does not count. `postgres.DepositReorgStore.ResolveReorg` is a
-compare-and-set on the `last_seen_at` the operator decided on: if the
-recheck observed the anomaly again since, the close-out is refused with
-`core.ErrConflict` and the row stays open. Every detection advances
-`last_seen_at` strictly, so "observed again" is never hidden by two writes
-sharing a timestamp. Before this, a detection after close-out only bumped
+compare-and-set on the row's **observation state**, not on how recently it
+was observed: each open row carries `tx_included` (the latest conclusion: is
+the transaction on the canonical chain) and a `state_version` that moves only
+when that conclusion flips (values drawn from one table-wide sequence). The
+recheck offers every observation of an open anomaly to
+`RecordReorgObservation`, which writes only a flip. A close-out decided on a
+version the recheck has since overturned -- the operator saw the tx back on
+chain and closes it as a false alarm while it has just left again, or the
+reverse -- is refused with `core.ErrConflict` and the row stays open; a
+close-out decided on a conclusion that still holds goes through, however
+many ticks re-observed it in between. `last_seen_at` still advances strictly
+on every detection, so "still true" stays distinguishable from "nobody has
+looked", but it is not new evidence and no close-out is compared against it
+(review-deposit R-1: comparing on it refused nearly every close-out in
+normal operation, because the recheck bumps every open deep reorg each
+interval). Before this, a detection after close-out only bumped
 `last_seen_at` on the resolved row and a resolve never looked at what had
 been observed since. Either way the row left the open queue, and once the
 booking was outside the recheck window nothing looked at it again.
+
+What the compare-and-set cannot see: a flip the recheck never observed. If
+the operator checks an explorer that already shows the tx back while this
+deployment's reader has not seen it yet, there is no recorded flip to
+refuse on; the close-out goes through on the conclusion the ledger has.
+Conversely a reader that flaps (a lagging node answering "not found")
+records flips, and each one refuses a pending close-out until re-listed.
 
 - `postgres.TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled`
   -- reopen as a new episode (history kept) for an unreversed and for a
   half-reversed deep reorg and for `shallow_reorg_failed`; stay closed when
   the credit is fully reversed.
-- `postgres.TestDepositReorgStore_ResolveRefusesAViewTheRecheckHasOvertaken`
-  -- a close-out decided before the newest observation is `ErrConflict`, the
-  row stays open, and the current `last_seen_at` closes it.
-- `postgres.TestDepositReorgStore_ConcurrentResolveAndRecheckNeverSwallowsAnomaly`
-  -- 30 rounds racing a resolve against a re-detection. Whichever commits
-  first, the anomaly ends up open.
+- `postgres.TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange` --
+  R-1: list, three ticks that see the same conclusion, resolve with the
+  listed version: succeeds.
+- `postgres.TestDepositReorgStore_ResolveRefusedWhenTheConclusionFlipped`
+  -- a close-out decided before a recorded flip is `ErrConflict`, the row
+  stays open, the same conclusion again does not move the version, and the
+  current version closes it.
+- `postgres.TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne`
+  -- a version copied from a closed episode does not close the reopened one.
+- `postgres.TestDepositReorgStore_ConcurrentResolveAndRecheck` -- 30 rounds
+  racing a resolve against a recheck that flips the conclusion (whichever
+  commits first, the anomaly ends up open), and 30 against one that does not
+  (the close-out always succeeds).
+- `service.TestOnchain_ReorgRecheck_CloseOutRefusedOnlyWhenTheConclusionFlips`
+  -- the same through `service.Onchain`'s real recheck: off chain, back,
+  gone again; each flip refuses the close-out decided before it.
 
 ## I-64: What a deposit confirmation may mint is bounded by entries that verified — never by `balance_checkpoints`, and never by entries alone
 

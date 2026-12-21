@@ -20,7 +20,7 @@ below note which artifact a change affects.
 
 - The pending timeout sweeper no longer releases a deposit still inside its
   window, and it sweeps a `(holder, currency)` again after its first expiry
-  (I-72). `ledger-cli reorgs resolve` requires `--last-seen-at`. A reorg
+  (I-72). `ledger-cli reorgs resolve` requires `--state-version`, and is refused only if the recheck recorded the opposite conclusion (tx on/off chain) since it was listed; `service.ReorgRecorder` gains `RecordReorgObservation`. A reorg
   detected after close-out opens a new anomaly row (migration 033, I-63).
   See [upgrade notes](docs/BREAKING.md).
 

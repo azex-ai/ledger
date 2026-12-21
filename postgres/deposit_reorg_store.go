@@ -147,46 +147,76 @@ func (s *DepositReorgStore) ListOpenReorgs(ctx context.Context, limit int32) ([]
 	out := make([]core.DepositReorg, len(rows))
 	for i, row := range rows {
 		out[i] = core.DepositReorg{
-			UID:        pgToUID(row.Uid),
-			Kind:       row.Kind,
-			BookingUID: pgToUID(row.BookingUid),
-			ChainID:    row.ChainID,
-			TxHash:     row.TxHash,
-			JournalUID: row.JournalUid,
-			DetectedAt: row.DetectedAt,
-			LastSeenAt: row.LastSeenAt,
-			ResolvedAt: row.ResolvedAt,
-			Resolution: row.Resolution,
+			UID:            pgToUID(row.Uid),
+			Kind:           row.Kind,
+			BookingUID:     pgToUID(row.BookingUid),
+			ChainID:        row.ChainID,
+			TxHash:         row.TxHash,
+			JournalUID:     row.JournalUid,
+			DetectedAt:     row.DetectedAt,
+			LastSeenAt:     row.LastSeenAt,
+			TxIncluded:     row.TxIncluded,
+			StateVersion:   row.StateVersion,
+			StateChangedAt: row.StateChangedAt,
+			ResolvedAt:     row.ResolvedAt,
+			Resolution:     row.Resolution,
 		}
 	}
 	return out, nil
 }
 
+// RecordReorgObservation records what one recheck of an open anomaly
+// concluded: whether its transaction is on the canonical chain. Only a flip
+// is written (tx_included, a new state_version, state_changed_at); the same
+// conclusion again is a no-op, so a recheck tick that saw nothing new never
+// invalidates an operator's close-out (review-deposit R-1). With no open
+// row it does nothing -- resolved episodes are history.
+func (s *DepositReorgStore) RecordReorgObservation(ctx context.Context, kind, bookingUID string, txIncluded bool) error {
+	if kind != core.ReorgKindDeepReorg && kind != core.ReorgKindShallowReorgFailed {
+		return fmt.Errorf("postgres: record reorg observation: unknown kind %q: %w", kind, core.ErrInvalidInput)
+	}
+	bookingID, err := uidToPG(bookingUID)
+	if err != nil {
+		return fmt.Errorf("postgres: record reorg observation: %w", err)
+	}
+	if _, err := s.q.RecordDepositReorgObservation(ctx, sqlcgen.RecordDepositReorgObservationParams{
+		TxIncluded: txIncluded,
+		BookingUid: bookingID,
+		Kind:       kind,
+	}); err != nil {
+		return fmt.Errorf("postgres: record reorg observation: %w", err)
+	}
+	return nil
+}
+
 // ResolveReorg closes out (bookingUID, kind) with an operator's note.
 //
-// seenLastSeenAt is the LastSeenAt of the row the operator decided on (from
-// ListOpenReorgs). If the recheck has observed the anomaly again since --
-// the row's last_seen_at is now later -- the close-out is refused with
-// core.ErrConflict and the row stays open: the decision predates the newest
-// evidence (F5, 2026-12-21 race audit). Re-list and decide again. A zero
-// seenLastSeenAt is core.ErrInvalidInput.
+// seenStateVersion is the StateVersion of the row the operator decided on
+// (from ListOpenReorgs). It changes only when the recheck records the
+// opposite conclusion (tx on chain <-> off chain); repeated detections of
+// the same conclusion leave it alone. If it moved, the close-out is refused
+// with core.ErrConflict and the row stays open: the decision predates the
+// newest evidence (F5, 2026-12-21 race audit). Re-list and decide again. The
+// comparison is exact, and versions are unique across rows, so a version
+// copied from an older episode never closes a newer one. A non-positive
+// seenStateVersion is core.ErrInvalidInput.
 //
 // Returns core.ErrNotFound when there was no open row to close, so a caller
 // cannot mistake "already resolved / never existed" for a successful
 // close-out.
-func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, resolution string, seenLastSeenAt time.Time) error {
-	if seenLastSeenAt.IsZero() {
-		return fmt.Errorf("postgres: resolve reorg: the last_seen_at the decision was made on is required: %w", core.ErrInvalidInput)
+func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, resolution string, seenStateVersion int64) error {
+	if seenStateVersion <= 0 {
+		return fmt.Errorf("postgres: resolve reorg: the state_version the decision was made on is required: %w", core.ErrInvalidInput)
 	}
 	bookingID, err := uidToPG(bookingUID)
 	if err != nil {
 		return fmt.Errorf("postgres: resolve reorg: %w", err)
 	}
 	affected, err := s.q.ResolveDepositReorg(ctx, sqlcgen.ResolveDepositReorgParams{
-		BookingUid:     bookingID,
-		Kind:           kind,
-		Resolution:     resolution,
-		SeenLastSeenAt: seenLastSeenAt,
+		BookingUid:       bookingID,
+		Kind:             kind,
+		Resolution:       resolution,
+		SeenStateVersion: seenStateVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("postgres: resolve reorg: %w", err)
@@ -205,7 +235,7 @@ func (s *DepositReorgStore) ResolveReorg(ctx context.Context, kind, bookingUID, 
 		return fmt.Errorf("postgres: resolve reorg: %w", err)
 	}
 	return fmt.Errorf(
-		"postgres: resolve reorg: %s anomaly for booking %s was observed again at %s, after the %s this close-out was decided on; re-list and decide again: %w",
-		kind, bookingUID, open.LastSeenAt.UTC().Format(time.RFC3339Nano), seenLastSeenAt.UTC().Format(time.RFC3339Nano), core.ErrConflict,
+		"postgres: resolve reorg: %s anomaly for booking %s is at state_version %d (tx_included=%t since %s), not the %d this close-out was decided on; re-list and decide again: %w",
+		kind, bookingUID, open.StateVersion, open.TxIncluded, open.StateChangedAt.UTC().Format(time.RFC3339Nano), seenStateVersion, core.ErrConflict,
 	)
 }

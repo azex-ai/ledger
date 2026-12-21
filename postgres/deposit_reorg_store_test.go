@@ -65,12 +65,12 @@ func TestDepositReorgStore_ResolveClosesOutExactlyOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 
-	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "reversed per RUNBOOK §12", listed[0].LastSeenAt))
+	require.NoError(t, store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "reversed per RUNBOOK §12", listed[0].StateVersion))
 	open, err := store.ListOpenReorgs(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, open)
 
-	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "again", listed[0].LastSeenAt)
+	err = store.ResolveReorg(ctx, core.ReorgKindDeepReorg, bookingUID, "again", listed[0].StateVersion)
 	assert.ErrorIs(t, err, core.ErrNotFound, "a second close-out must report that there was nothing open, not succeed silently")
 
 	// What a LATER detection does to a closed-out anomaly -- reopen as a new
