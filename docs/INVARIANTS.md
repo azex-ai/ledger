@@ -6168,7 +6168,16 @@ depends on seeing "pending → confirmed" for on-chain deposits either lowers
 3. Violating a documented ordering constraint returns an error rather than
    logging one: `Worker.Subscribe` after `Run` is refused, because the
    `event_callback` loop's existence was decided at startup and the handler
-   would never be invoked.
+   would never be invoked. Since 2026-12-21 (race audit F-1/F-2/F-3) this
+   covers **every** configuration call, not only the first `Subscribe`:
+   each `Subscribe`, every `Set*` method and `AllowSilent` returns an error
+   wrapping `core.ErrInvalidInput` once `Run` has started, and changes
+   nothing. `Run` copies the configuration into locals under the same mutex
+   the setters take, so no job reads a field a setter can still write. The
+   same holds one layer down: `delivery.CallbackDeliverer` and
+   `delivery.LocalDispatcher` are safe for concurrent use, and
+   `(*ledger.Service).EnableOnchain` installs at most one instance
+   (CompareAndSwap; a racing second call gets `core.ErrConflict`).
 4. `(*ledger.Service).Worker` wires every job the library can wire on the
    consumer's behalf — partition management, the advisory-lock pool, the
    local event poller, the full reconciliation suite, and (when
@@ -6205,8 +6214,9 @@ table) and were fixed both times by deriving them mechanically.
 
 **Enforced by**: `service.Worker.Run`'s `core.IsNopLogger` refusal and
 `Worker.StartupReport` (`service/worker.go`); `core.IsNopLogger`
-(`core/logger.go`); `Worker.Subscribe`'s `running` check returning an error
-under the mutex that now guards `localDeliverer`; `(*Service).Worker`'s
+(`core/logger.go`); `Worker.Subscribe`'s and every setter's `running` check
+returning an error under the mutex that guards the Worker's configuration,
+and `Run`'s snapshot of it under that mutex; `(*Service).Worker`'s
 `s.tx` guard, its `SetFullReconciler` / `SetPartitionService` / `SetPool` /
 `SetLocalPoller` / `SetLogger` wiring, and `ledger.New`'s
 `eventStore.SetLogger`; `mergeWorkerConfig`'s field-driven fill over
@@ -6228,6 +6238,16 @@ carrying `onchain`; `Ping` routing through `DBTX()` (all `ledger.go`).
   lines that had no pin; the last asserts the suite's own per-check metric,
   not a wiring flag. Deleting any one line turns exactly one of them red.
 - `TestServiceWorker_SubscribeAfterRunIsAnError`.
+- `service.TestWorker_SubscribeAfterRun_RejectedEvenWithExistingSubscriber` /
+  `service.TestWorker_SetLocalPollerAfterRun_Rejected` /
+  `service.TestWorker_SettersAfterRun_Rejected` — with the job loops ticking
+  every millisecond, every late call is refused, changes nothing, and is
+  race-free under `-race` (the first two were reproduced with the race
+  detector before the fix); `service/delivery/concurrency_test.go` holds the
+  dispatcher-level counterparts.
+- `TestService_EnableOnchain_ConcurrentCallsInstallExactlyOne` — eight
+  racing `EnableOnchain` calls: exactly one instance, seven `ErrConflict`s,
+  and the top-level Service and a `RunInTx` clone both return the winner.
 - `TestService_EventStoreClaimLostWarningsReachTheInjectedLogger` /
   `TestServiceWorker_EventPollerClaimLostWarningsReachTheInjectedLogger` —
   both `EventStore` instances, the second end to end through a blocked

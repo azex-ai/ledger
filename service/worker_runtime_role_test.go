@@ -36,7 +36,7 @@ func TestWorker_SetRuntimeRoleWarning_AppearsInStartupReport(t *testing.T) {
 	roleErr := fmt.Errorf("postgres: role check: connected as %q, expected %q -- the ACL-enforced "+
 		"invariants (I-22, I-42, and the append-only guards) constrain %q and nothing else, so on this "+
 		"connection they are not in force: %w", "ledger_owner", "ledger_app", "ledger_app", core.ErrInvalidInput)
-	worker.SetRuntimeRoleWarning(roleErr)
+	require.NoError(t, worker.SetRuntimeRoleWarning(roleErr))
 
 	report := worker.StartupReport()
 	require.NotEmpty(t, report.RuntimeRoleWarning, "StartupReport.RuntimeRoleWarning must reflect SetRuntimeRoleWarning")
@@ -49,7 +49,7 @@ func TestWorker_SetRuntimeRoleWarning_AppearsInStartupReport(t *testing.T) {
 	// nil clears it (StartupReport's own doc: "nil clears it, the check
 	// passed") -- pinned so a future SetRuntimeRoleWarning(nil) call cannot
 	// leave a stale warning behind.
-	worker.SetRuntimeRoleWarning(nil)
+	require.NoError(t, worker.SetRuntimeRoleWarning(nil))
 	report = worker.StartupReport()
 	assert.Empty(t, report.RuntimeRoleWarning)
 	for _, w := range report.Warnings {
