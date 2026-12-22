@@ -2,14 +2,12 @@
 # Delivery check for one change: vet and race-test every package the change can affect, in all
 # modules of go.work, plus every test that reads files outside its own package.
 #
-#   HIVE_GATE_BASE=<commit>      compare HEAD with this commit (default: merge base with origin/main)
-#   HIVE_GATE_VERIFIED=<commit>  optional: a commit in HEAD's history that passed this check. A package
-#                                then runs only when it is also affected since that commit; the others,
-#                                and everything they link in, are the same as in the commit that passed.
+#   HIVE_GATE_BASE=<commit>      compare the working tree with this commit (default: merge base with origin/main)
 #
 # Scope: a changed file selects the package that contains it, and every package whose code or tests
 # depend on that package. A change to go.mod, go.sum or go.work selects everything. Results may come
-# from the Go test cache; `make test` is the uncached run.
+# from the Go test cache, so the flags are the ones of a hand-typed `go test -race <package>` (the
+# timeout comes from GOFLAGS); `make test` is the uncached run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,11 +23,12 @@ go list -e -test -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}} {{jo
 	"${PATTERNS[@]}" >"$tmp/deps"
 go list -e -f '{{.ImportPath}}' "${PATTERNS[@]}" | sort -u >"$tmp/packages"
 
-# scope <commit> <out file>: packages affected by the changes from <commit> to HEAD.
+# scope <commit> <out file>: packages affected by the changes since <commit>, uncommitted ones included.
 scope() {
 	local file dir
 	: >"$tmp/seeds"
-	git diff --no-renames --name-only "$1" HEAD -- >"$tmp/files"
+	git diff --no-renames --name-only "$1" -- >"$tmp/files"
+	git ls-files --others --exclude-standard >>"$tmp/files"
 	while IFS= read -r file; do
 		case $file in
 		go.mod | go.sum | go.work | go.work.sum | */go.mod | */go.sum)
@@ -56,12 +55,6 @@ scope() {
 }
 
 scope "$base" "$tmp/run"
-if [ -n "${HIVE_GATE_VERIFIED:-}" ]; then
-	scope "$HIVE_GATE_VERIFIED" "$tmp/since"
-	comm -12 "$tmp/run" "$tmp/since" >"$tmp/both"
-	mv "$tmp/both" "$tmp/run"
-	echo "gate-changed: commit ${HIVE_GATE_VERIFIED:0:12} passed; checking what changed since" >&2
-fi
 packages=()
 while IFS= read -r p; do packages+=("$p"); done <"$tmp/run"
 
@@ -81,7 +74,7 @@ echo "gate-changed: base ${base:0:12}, ${#packages[@]} package(s)" >&2
 if [ ${#packages[@]} -gt 0 ]; then
 	printf '  %s\n' "${packages[@]}" >&2
 	go vet "${packages[@]}"
-	go test -race -timeout 15m "${packages[@]}" || status=1
+	go test -race "${packages[@]}" || status=1
 fi
 while IFS= read -r dir; do
 	[ "$dir" = . ] && p=$MODULE || p=$MODULE/$dir
