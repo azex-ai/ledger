@@ -438,9 +438,11 @@ func TestBalanceRead_AgreesWithEntriesOnlyRecompute(t *testing.T) {
 // second case, so the fixture is too: the measured holder's own history is
 // held constant and the rest of the table grows around it.
 //
-// Verified red by dropping idx_entries_account_journal: page one then reads
-// roughly one row per journal in the table, and the ratio between the two
-// fixtures tracks the table's growth instead of staying flat.
+// Verified red by dropping idx_entries_account_journal once the data is in:
+// page one of the full table (12,240 journals) then reads 24,130 entry rows,
+// both entries of nearly every journal, against 91 with the index. The
+// baseline (2,640 journals) reads 111 with the index and 320 without, so both
+// assertions fail whether the index goes before the baseline or after it.
 func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 
