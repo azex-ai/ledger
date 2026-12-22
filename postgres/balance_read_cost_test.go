@@ -174,7 +174,11 @@ func seedHistory(t *testing.T, pool *pgxpool.Pool, holder int64, months, perMont
 	// Push the partition horizon back so the history has somewhere to live:
 	// 001 only bootstraps the current month plus four.
 	partitions := postgres.NewPartitionStore(pool)
-	base := time.Now().UTC().AddDate(0, -months, 0)
+	// From the first of a month, so that every month's rows stay in its
+	// partition whatever today's date is. A few rows spilling into the next
+	// one would make a partition the planner scans whole, once per journal.
+	now := time.Now().UTC()
+	base := time.Date(now.Year(), now.Month()-time.Month(months), 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; i <= months+1; i++ {
 		_, err := partitions.EnsureMonthlyPartitions(ctx, base.AddDate(0, i, 0), 1)
 		require.NoError(t, err)
@@ -434,9 +438,11 @@ func TestBalanceRead_AgreesWithEntriesOnlyRecompute(t *testing.T) {
 // second case, so the fixture is too: the measured holder's own history is
 // held constant and the rest of the table grows around it.
 //
-// Verified red by dropping idx_entries_account_journal: page one then reads
-// roughly one row per journal in the table, and the ratio between the two
-// fixtures tracks the table's growth instead of staying flat.
+// Verified red by dropping idx_entries_account_journal once the data is in:
+// page one of the full table (12,240 journals) then reads 24,130 entry rows,
+// both entries of nearly every journal, against 91 with the index. The
+// baseline (2,640 journals) reads 111 with the index and 320 without, so both
+// assertions fail whether the index goes before the baseline or after it.
 func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 
@@ -468,28 +474,37 @@ func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 		return best
 	}
 
-	// The holder under measurement: a modest, fixed history.
-	subject := seedHistory(t, pool, 7301, 12, 20, 3, 5)
-	beforeNeighbours := costOf(subject, 20)
-	t.Logf("holder %d alone: entry rows read for page one=%.0f", subject.holder, beforeNeighbours.rowsRead)
-
-	// Now the ledger acquires other customers, ten times over.
-	var tableRows int
-	for i, neighbour := range []int64{7311, 7312, 7313, 7314, 7315} {
-		seedHistory(t, pool, neighbour, 12, 200, 3, 5)
-		_ = i
+	journals := func() (n int) {
+		require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM journals`).Scan(&n))
+		return n
 	}
-	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM journals`).Scan(&tableRows))
+
+	// The holder under measurement: a modest, fixed history. The baseline is
+	// taken with one neighbour, not alone: on a table this small the planner
+	// scans whole partitions instead of using the index, which reads more rows
+	// than the page does in the full table and makes any ratio to it pass.
+	subject := seedHistory(t, pool, 7301, 12, 20, 3, 5)
+	seedHistory(t, pool, 7311, 12, 200, 3, 5)
+	baselineRows := journals()
+	baseline := costOf(subject, 20)
+	t.Logf("holder %d among %d journals: entry rows read for page one=%.0f", subject.holder, baselineRows, baseline.rowsRead)
+
+	// Now the ledger acquires other customers.
+	for _, neighbour := range []int64{7312, 7313, 7314, 7315} {
+		seedHistory(t, pool, neighbour, 12, 200, 3, 5)
+	}
+	tableRows := journals()
+	require.Greater(t, tableRows, 4*baselineRows, "the table must grow well past the ratio allowed below")
 
 	afterNeighbours := costOf(subject, 20)
 	t.Logf("holder %d among %d journals: entry rows read for page one=%.0f", subject.holder, tableRows, afterNeighbours.rowsRead)
 
-	assert.LessOrEqual(t, afterNeighbours.rowsRead, 3*beforeNeighbours.rowsRead,
-		"page one for the same holder, with the same %d entries, went from %.0f rows to %.0f once the ledger had "+
-			"%d journals in total. The first page's cost is tracking the size of the TABLE rather than the size of "+
+	assert.LessOrEqual(t, afterNeighbours.rowsRead, 3*baseline.rowsRead,
+		"page one for the same holder, with the same %d entries, went from %.0f rows to %.0f when the ledger grew "+
+			"from %d journals to %d. The first page's cost is tracking the size of the TABLE rather than the size of "+
 			"the page (H-m9, migration 023's idx_entries_account_journal).",
-		subject.entryCount, beforeNeighbours.rowsRead, afterNeighbours.rowsRead, tableRows)
-	assert.Less(t, afterNeighbours.rowsRead, float64(tableRows)/2,
+		subject.entryCount, baseline.rowsRead, afterNeighbours.rowsRead, baselineRows, tableRows)
+	assert.Less(t, afterNeighbours.rowsRead, float64(tableRows)/10,
 		"page one read %.0f rows out of a %d-journal table to return 20 journals",
 		afterNeighbours.rowsRead, tableRows)
 

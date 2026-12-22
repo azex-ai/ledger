@@ -47,6 +47,10 @@ below note which artifact a change affects.
 - Dependencies move to their current minor versions, among them pgx v5.13.0
   and `shopspring/decimal` v1.6.0. Importing this module raises both in the
   host. decimal now refuses to parse exponents beyond 10,000 by default.
+  pgx (since v5.11) reads connection strings the way libpq does, so a
+  `DATABASE_URL` with an unescaped `@` or `+`, a repeated
+  parameter, or several hosts and one port can mean something else than
+  before. Check yours against the [upgrade notes](docs/BREAKING.md).
 - Balance-locking writes require statement-level snapshots. Use
   `pgx.ReadCommitted` for these writes. See [upgrade notes](docs/BREAKING.md).
 - HTTP requests reject conflicting idempotency key aliases and out-of-range
@@ -69,6 +73,11 @@ below note which artifact a change affects.
 
 ### Fixed
 
+- `core.ConvertAt` ignores trailing zeros in the amount and the rate, so an
+  amount it returned can be converted again. The second hop was refused with
+  `ErrInvalidInput` (more than 36 fractional digits, all zeros at the end) in
+  the half-up and half-even modes, and with decimal v1.6.0 also in the down
+  and up modes. Every conversion that succeeded before returns the same result.
 - A deadlock or serialization failure on a row lock now wraps
   `core.ErrTransient`, like the advisory and idempotency locks: the original
   journal (`ReverseJournal`, `ReverseJournalFraction`, `PostJournal` with

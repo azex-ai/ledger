@@ -122,6 +122,14 @@ func dropOnCleanup(t testing.TB, base, name string) {
 	})
 }
 
+// loggedStatement is the SQL expression for a statement (pg_stat_activity's
+// query) as logServerState shows it. Test logs can be public (CI), and some
+// tests set role passwords, which only works as a literal in the statement.
+// Such a statement is left out whole: recognizing where the literal ends would
+// mean parsing every way SQL can quote one, in text the server may have cut.
+const loggedStatement = `CASE WHEN query ~* 'password' THEN '(not shown: mentions a password)'
+	ELSE left(regexp_replace(query, '\s+', ' ', 'g'), 120) END`
+
 // logServerState logs what the shared server was doing when a test failed:
 // connections against the limit, and the longest-running statements with what
 // they wait on. A failure that does not reproduce is usually another process's
@@ -153,7 +161,7 @@ func logServerState(t testing.TB, base string) {
 	rows, err := conn.Query(ctx, `
 		SELECT format('%s %s running %s, waiting on %s/%s: %s', datname, pid,
 		       clock_timestamp() - query_start, coalesce(wait_event_type, '-'), coalesce(wait_event, '-'),
-		       left(regexp_replace(query, '\s+', ' ', 'g'), 120))
+		       `+loggedStatement+`)
 		FROM pg_stat_activity
 		WHERE state = 'active' AND backend_type = 'client backend' AND pid <> pg_backend_pid()
 		  AND datname LIKE 'ledger\_test\_%'
