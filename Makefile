@@ -1,4 +1,4 @@
-.PHONY: build test test-clean-db test-short test-submodules test-r2-s3server test-e2e test-consumer vet lint sqlc sqlc-diff db db-docker openapi-check
+.PHONY: build test gate-changed test-clean-db test-short test-submodules test-r2-s3server test-e2e test-consumer vet lint sqlc sqlc-diff db db-docker openapi-check
 
 build:
 	go build ./...
@@ -35,6 +35,11 @@ test:
 	status=0; go test -race -timeout 15m -count=1 ./... || status=$$?; \
 	go run ./internal/pgtestenv/pgtestclean || { [ $$status -ne 0 ] || status=1; }; \
 	exit $$status
+
+# The delivery check of one change: vet + race tests of the packages it can affect (all modules),
+# plus every test that reads files outside its package. Scope rules: scripts/gate-changed.sh.
+gate-changed:
+	bash scripts/gate-changed.sh
 
 # Removes leftover ledger test databases/roles from the test server without
 # running the suite (e.g. after a killed run or a direct `go test`).
