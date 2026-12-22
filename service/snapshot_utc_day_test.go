@@ -74,7 +74,8 @@ func TestSnapshotDrift_DayIsUTCInEverySessionTimeZone(t *testing.T) {
 			}
 
 			rollup := postgres.NewRollupAdapter(pool)
-			require.NoError(t, service.NewSnapshotService(rollup, rollup, core.NewEngine()).CreateDailySnapshot(ctx, day))
+			engine := core.NewEngine()
+			require.NoError(t, service.NewSnapshotService(rollup, rollup, engine).CreateDailySnapshot(ctx, day))
 
 			classID := postgrestest.InternalID(t, pool, "classifications", classUID)
 			var stored decimal.Decimal
@@ -84,9 +85,18 @@ func TestSnapshotDrift_DayIsUTCInEverySessionTimeZone(t *testing.T) {
 			require.Equal(t, "111", stored.String(), "the snapshot covers the UTC day")
 
 			adapter := postgres.NewReconcileAdapter(pool)
+			full := service.NewFullReconciliationService(
+				service.NewReconciliationService(rollup, rollup, rollup, rollup, engine),
+				adapter, service.FullReconciliationConfig{}, engine)
+			snapshotCheckPasses := func() bool {
+				report, err := full.RunFullReconciliation(ctx)
+				require.NoError(t, err)
+				return findCheck(t, report, "snapshot_integrity").Passed
+			}
 			drifts, err := adapter.LatestSnapshotDrift(ctx, 10)
 			require.NoError(t, err)
 			assert.Empty(t, drifts, "a correct snapshot must not be reported as drift")
+			assert.True(t, snapshotCheckPasses(), "the full suite must accept a correct snapshot")
 
 			// Snapshots wrong by exactly the entries a session-local day
 			// would misplace: 11 lacks the day's last entry (what a zone east
@@ -103,6 +113,7 @@ func TestSnapshotDrift_DayIsUTCInEverySessionTimeZone(t *testing.T) {
 					assert.Equal(t, holder, drifts[0].AccountHolder)
 					assert.Equal(t, "111", drifts[0].RecomputedBalance.String())
 				}
+				assert.False(t, snapshotCheckPasses(), "the full suite must report a snapshot of %d", wrong)
 			}
 		})
 	}
