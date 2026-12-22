@@ -541,6 +541,9 @@ type Onchain struct {
 	// anticipating) the next bump -- the same direction as the already
 	// documented bump-count reset, see RUNBOOK §15.
 	sweepClock map[string]time.Time
+	// sweepNow reads the clock both ends of that wait are measured on.
+	// time.Now outside tests.
+	sweepNow func() time.Time
 	// shallowMiss counts consecutive "tx not on chain" observations per
 	// pending/confirming deposit booking -- see WithShallowReorgMisses.
 	shallowMissMu sync.Mutex
@@ -658,6 +661,7 @@ func NewOnchain(deps OnchainDeps, chains core.ChainSet, opts ...OnchainOption) *
 		sweepTx:                    make(map[string]string),
 		sweepBump:                  make(map[string]int),
 		sweepClock:                 make(map[string]time.Time),
+		sweepNow:                   time.Now,
 		shallowMiss:                make(map[string]int32),
 		deepMiss:                   make(map[string]int32),
 		evidenceMiss:               make(map[string]int32),
@@ -3557,7 +3561,7 @@ func (o *Onchain) recheckSweepSent(ctx context.Context, b *core.Booking, chainID
 		o.markSweepBroadcast(b.UID)
 		return nil
 	}
-	if time.Since(waitingSince) < o.sweepStuckAfter {
+	if o.sweepNow().Sub(waitingSince) < o.sweepStuckAfter {
 		return nil
 	}
 	bumps := o.sweepBumpCount(b.UID)
@@ -3648,7 +3652,7 @@ func (o *Onchain) forgetSweepTx(bookingUID string) {
 func (o *Onchain) markSweepBroadcast(bookingUID string) {
 	o.sweepMu.Lock()
 	defer o.sweepMu.Unlock()
-	o.sweepClock[bookingUID] = time.Now()
+	o.sweepClock[bookingUID] = o.sweepNow()
 }
 
 // sweepWaitStart returns when this process last had evidence that the
