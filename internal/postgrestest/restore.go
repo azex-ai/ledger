@@ -200,7 +200,7 @@ var structureSQL = func() string {
 }()
 
 // contentsOf returns the rows of every table that has any and the position of
-// every sequence that was used, as JSON. Only for a new or just-reset
+// every sequence, as JSON. Only for a new or just-reset
 // database: it reads whole tables.
 func contentsOf(ctx context.Context, conn *pgx.Conn) (json.RawMessage, error) {
 	if _, err := conn.Exec(ctx, contentsSQL); err != nil {
@@ -220,15 +220,17 @@ const userTables = `SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name
 		WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.oid >= 16384
 		  AND n.nspname !~ '^pg_(toast_)?temp_' ORDER BY 2`
 
-// userSequences: position is NULL until a sequence is first used.
-const userSequences = `SELECT s.seqrelid, format('%I.%I', n.nspname, c.relname) AS name, s.seqstart,
-			pg_sequence_last_value(s.seqrelid) AS position
+const userSequences = `SELECT s.seqrelid, format('%I.%I', n.nspname, c.relname) AS name
 		FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname !~ '^pg_(toast_)?temp_' ORDER BY 2`
 
+// contentsSQL reads a sequence's position from the sequence itself:
+// pg_sequence_last_value is NULL both for one never used and for one moved by
+// setval(..., false) or RESTART WITH.
 const contentsSQL = `DO $$
 DECLARE
 	r record;
+	position jsonb;
 	found_rows jsonb;
 	all_rows jsonb := '{}';
 	positions jsonb := '{}';
@@ -240,9 +242,8 @@ BEGIN
 		END IF;
 	END LOOP;
 	FOR r IN ` + userSequences + ` LOOP
-		IF r.position IS NOT NULL THEN
-			positions := positions || jsonb_build_object(r.name, r.position);
-		END IF;
+		EXECUTE format('SELECT jsonb_build_object(''last_value'', last_value, ''is_called'', is_called) FROM %s', r.name) INTO STRICT position;
+		positions := positions || jsonb_build_object(r.name, position);
 	END LOOP;
 	PERFORM set_config('ledger_test.contents', jsonb_build_object('rows', all_rows, 'sequences', positions)::text, false);
 END $$`
@@ -280,10 +281,8 @@ BEGIN
 			r.name, column_list, column_list, r.name) USING r.content;
 	END LOOP;
 	FOR r IN ` + userSequences + ` LOOP
-		IF r.position IS DISTINCT FROM (wanted -> 'sequences' ->> r.name)::bigint THEN
-			PERFORM setval(r.seqrelid::regclass, coalesce((wanted -> 'sequences' ->> r.name)::bigint, r.seqstart),
-				wanted -> 'sequences' ? r.name);
-		END IF;
+		PERFORM setval(r.seqrelid::regclass, (wanted -> 'sequences' -> r.name ->> 'last_value')::bigint,
+			(wanted -> 'sequences' -> r.name ->> 'is_called')::boolean);
 	END LOOP;
 	DELETE FROM pg_statistic WHERE starelid >= 16384;
 END $$`

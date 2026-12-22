@@ -52,6 +52,8 @@ const pollution = `
 	UPDATE classifications SET name = 'left' WHERE code = 'withdraw';
 	UPDATE schema_migrations SET dirty = true;
 	SELECT nextval('journals_id_seq') FROM generate_series(1, 7);
+	SELECT setval('events_id_seq', 5000, false);
+	ALTER SEQUENCE bookings_id_seq RESTART WITH 7000;
 	RESET session_replication_role;`
 
 func TestRestoreUndoesEverythingATestLeaves(t *testing.T) {
@@ -91,9 +93,13 @@ func TestRestoreUndoesEverythingATestLeaves(t *testing.T) {
 		require.JSONEq(t, before, after)
 
 		next := connectTo(t, base, name)
-		var id, stats int
-		require.NoError(t, next.QueryRow(ctx, "SELECT nextval('journals_id_seq'), (SELECT count(*) FROM pg_statistic WHERE starelid >= 16384)").Scan(&id, &stats))
-		require.Equal(t, 1, id, "sequences start over")
+		for _, sequence := range []string{"journals_id_seq", "events_id_seq", "bookings_id_seq"} {
+			var id int
+			require.NoError(t, next.QueryRow(ctx, "SELECT nextval($1::regclass)", sequence).Scan(&id))
+			require.Equalf(t, 1, id, "%s starts over", sequence)
+		}
+		var stats int
+		require.NoError(t, next.QueryRow(ctx, "SELECT count(*) FROM pg_statistic WHERE starelid >= 16384").Scan(&stats))
 		require.Zero(t, stats, "planner statistics are gone")
 		_, err = next.Exec(ctx, "INSERT INTO currencies (uid, code, name) VALUES (gen_random_uuid(), 'NEXT', 'next')")
 		require.NoError(t, err)

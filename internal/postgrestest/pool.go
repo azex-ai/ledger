@@ -49,7 +49,7 @@ import (
 
 // poolFormat is part of the fingerprint; bump it when the stamp, the
 // signature or the way templates are made changes.
-const poolFormat = "1"
+const poolFormat = "2"
 
 // errChanged marks a pooled database that must not be reused.
 var errChanged = errors.New("postgrestest: structure or contents differ from a freshly migrated database")
