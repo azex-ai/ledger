@@ -348,7 +348,7 @@ func TestReserverStore_FinalizeSettlement_AllowedAfterExpiry(t *testing.T) {
 	ctx := context.Background()
 	h := setupHoldFixture(t, pool, 9415, "ed25519-hold-expired-finalize", 10000)
 
-	res, err := h.reserveFor(ctx, 100, "expired-finalize-target", 3*time.Second, false)
+	res, err := h.reserveFor(ctx, 100, "expired-finalize-target", time.Hour, false)
 	require.NoError(t, err)
 
 	// Partially settle while it is still live.
@@ -358,7 +358,7 @@ func TestReserverStore_FinalizeSettlement_AllowedAfterExpiry(t *testing.T) {
 		IdempotencyKey: postgrestest.UniqueKey("expired-finalize-leg"),
 	}))
 
-	waitUntilExpired(t, pool, res.UID)
+	postgrestest.AgeReservation(t, pool, res.UID, 2*time.Hour)
 
 	require.NoError(t, h.reserver.FinalizeSettlement(ctx, core.FinalizeSettlementInput{
 		ReservationUID: res.UID,

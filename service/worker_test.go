@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/testwait"
 )
 
 func TestWorker_StartsAndStops(t *testing.T) {
@@ -124,13 +125,8 @@ func TestWorker_RollupRunsAtInterval(t *testing.T) {
 	// silence is deliberate -- Worker.Run otherwise refuses to start under it.
 	require.NoError(t, worker.AllowSilent())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	_ = worker.Run(ctx)
-
-	// Should have been called multiple times
-	assert.Greater(t, callCount.Load(), int64(1), "rollup should have been called multiple times")
+	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return callCount.Load() > 1 }),
+		"rollup should have been called multiple times")
 }
 
 // countingRollupQueuer counts DequeueRollupBatch calls.

@@ -9,6 +9,7 @@ package ledger_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -80,6 +81,7 @@ func TestClosePeriod_WaitsForInFlightBackdatedJournal(t *testing.T) {
 		err error
 	}
 	closed := make(chan closeResult, 1)
+	closeDone := make(chan struct{})
 
 	go func() {
 		<-posted
@@ -89,6 +91,7 @@ func TestClosePeriod_WaitsForInFlightBackdatedJournal(t *testing.T) {
 			ActorID:     1,
 		})
 		closed <- closeResult{at: time.Now(), err: err}
+		close(closeDone)
 	}()
 
 	var committedAt time.Time
@@ -97,10 +100,11 @@ func TestClosePeriod_WaitsForInFlightBackdatedJournal(t *testing.T) {
 			return err
 		}
 		close(posted)
-		// Stand in for a consumer callback doing its own work. The pre-fix
-		// race needed nothing more than this: ClosePeriod committed inside
-		// this window.
-		time.Sleep(1500 * time.Millisecond)
+		// Stay open until ClosePeriod is either waiting for this journal or
+		// done. Done is the pre-fix race: it committed inside this window.
+		if err := waitClosePolling(ctx, pool, closeDone); err != nil {
+			return err
+		}
 		committedAt = time.Now()
 		return nil
 	})
@@ -204,4 +208,37 @@ func findCheck(t *testing.T, report *core.ReconcileReport, name string) core.Che
 	}
 	t.Fatalf("check %q is not registered in the full reconciliation suite", name)
 	return core.CheckResult{}
+}
+
+// waitClosePolling returns once ClosePeriod has been refused the barrier and
+// asked again, or done is closed. It polls with a try-lock, so it never shows
+// as waiting on one; a second attempt is what proves the first was refused.
+func waitClosePolling(ctx context.Context, pool *pgxpool.Pool, done <-chan struct{}) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	var first time.Time
+	for {
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("ClosePeriod neither waited nor returned: %w", ctx.Err())
+		case <-tick.C:
+		}
+		var attempt *time.Time
+		if err := pool.QueryRow(ctx, `SELECT max(query_start) FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid()
+			  AND query LIKE '%TryAcquirePeriodCloseBarrier%'`).Scan(&attempt); err != nil {
+			return err
+		}
+		switch {
+		case attempt == nil:
+		case first.IsZero():
+			first = *attempt
+		case attempt.After(first):
+			return nil
+		}
+	}
 }

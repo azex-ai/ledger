@@ -21,6 +21,7 @@ import (
 
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/postgres"
 	"github.com/azex-ai/ledger/service"
 )
@@ -46,9 +47,9 @@ func (noopReservationReleaser) Release(_ context.Context, _ core.ReleaseInput) e
 // ledger.Service.Worker's production wiring (ledger.go, not this task's file
 // -- reconstructed here independently from exported constructors only) so
 // the test exercises the real Worker.Run rather than a stripped-down stand-in.
-func buildTestWorker(t *testing.T, pool *pgxpool.Pool, finder *countingExpiredReservationFinder) *service.Worker {
+func buildTestWorker(t *testing.T, pool *pgxpool.Pool, finder *countingExpiredReservationFinder, metrics core.Metrics) *service.Worker {
 	t.Helper()
-	engine := core.NewEngine()
+	engine := core.NewEngine(core.WithMetrics(metrics))
 	adapter := postgres.NewRollupAdapter(pool)
 
 	rollupSvc := service.NewRollupService(adapter, adapter, adapter, adapter, engine)
@@ -98,11 +99,10 @@ func TestWorker_Expiration_SkipsWhenAnotherReplicaHoldsTheLock(t *testing.T) {
 	}()
 
 	finder := &countingExpiredReservationFinder{}
-	worker := buildTestWorker(t, pool, finder)
+	metrics := &recordingOnchainMetrics{}
+	worker := buildTestWorker(t, pool, finder, metrics)
 
-	runCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
-	_ = worker.Run(runCtx)
+	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return metrics.skippedCount("expiration") > 0 }))
 
 	require.Equal(t, int64(0), finder.calls.Load(),
 		"expiration must skip entirely when another replica already holds the job lock")
@@ -115,14 +115,9 @@ func TestWorker_Expiration_SkipsWhenAnotherReplicaHoldsTheLock(t *testing.T) {
 // the same failure mode as no election at all).
 func TestWorker_Expiration_RunsWhenLockIsFree(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
-	ctx := context.Background()
 
 	finder := &countingExpiredReservationFinder{}
-	worker := buildTestWorker(t, pool, finder)
+	worker := buildTestWorker(t, pool, finder, core.NopMetrics())
 
-	runCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
-	_ = worker.Run(runCtx)
-
-	require.Greater(t, finder.calls.Load(), int64(0), "expiration must still run when no other replica holds the lock")
+	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return finder.calls.Load() > 0 }), "expiration must still run when no other replica holds the lock")
 }

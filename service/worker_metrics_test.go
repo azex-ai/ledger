@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/testwait"
 )
 
 // jobMetricsRecorder records every JobTick*/JobPanicked call, keyed by job
@@ -115,13 +116,8 @@ func TestWorker_JobPanic_DoesNotCrashProcess(t *testing.T) {
 	engine := core.NewEngine(core.WithMetrics(metrics))
 	worker := newRollupControlledWorker(t, engine, &panicOnFirstCallQueuer{})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-
-	err := worker.Run(ctx)
+	err := testwait.RunUntil(t, worker.Run, func() bool { return metrics.count(metrics.panicked, "rollup") > 0 })
 	require.NoError(t, err, "Run must return cleanly (via ctx cancellation), not propagate the job's panic")
-
-	assert.Greater(t, metrics.count(metrics.panicked, "rollup"), 0, "JobPanicked(\"rollup\") must be emitted at least once")
 }
 
 // TestWorker_JobTick_CompletedAndFailedAccounting pins I-M10: the rollup
@@ -134,10 +130,7 @@ func TestWorker_JobTick_CompletedAndFailedAccounting(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		worker := newRollupControlledWorker(t, engine, &mockRollupQueuer{})
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-		defer cancel()
-		require.NoError(t, worker.Run(ctx))
-		assert.Greater(t, metrics.count(metrics.completed, "rollup"), 0)
+		require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return metrics.count(metrics.completed, "rollup") > 0 }))
 		assert.Equal(t, 0, metrics.count(metrics.failed, "rollup"))
 	})
 }
@@ -156,11 +149,8 @@ func TestWorker_JobTick_FailedAccounting(t *testing.T) {
 	engine := core.NewEngine(core.WithMetrics(metrics))
 	worker := newRollupControlledWorker(t, engine, &erroringRollupQueuer{})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-	require.NoError(t, worker.Run(ctx))
-
-	assert.Greater(t, metrics.count(metrics.failed, "rollup"), 0, "JobTickFailed(\"rollup\") must be emitted when ProcessBatch errors")
+	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return metrics.count(metrics.failed, "rollup") > 0 }),
+		"JobTickFailed(\"rollup\") must be emitted when ProcessBatch errors")
 	assert.Equal(t, 0, metrics.count(metrics.completed, "rollup"))
 }
 

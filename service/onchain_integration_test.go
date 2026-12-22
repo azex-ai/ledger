@@ -460,6 +460,7 @@ type recordingOnchainMetrics struct {
 	reorgsDetected         []int64
 	jobTicksCompleted      map[string]int
 	jobTicksFailed         map[string]int
+	jobTicksSkipped        map[string]int
 }
 
 type sweepAddressUnreadableCall struct {
@@ -548,6 +549,34 @@ func (m *recordingOnchainMetrics) JobTickCompleted(job string) {
 		m.jobTicksCompleted = map[string]int{}
 	}
 	m.jobTicksCompleted[job]++
+}
+
+func (m *recordingOnchainMetrics) JobTickSkippedLocked(job string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.jobTicksSkipped == nil {
+		m.jobTicksSkipped = map[string]int{}
+	}
+	m.jobTicksSkipped[job]++
+}
+
+func (m *recordingOnchainMetrics) skippedCount(job string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.jobTicksSkipped[job]
+}
+
+// ticked reports whether every job has finished a tick, either way.
+func (m *recordingOnchainMetrics) ticked(jobs ...string) func() bool {
+	return func() bool {
+		completed, failed := m.tickCounts()
+		for _, job := range jobs {
+			if completed[job]+failed[job] == 0 {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 func (m *recordingOnchainMetrics) JobTickFailed(job string) {

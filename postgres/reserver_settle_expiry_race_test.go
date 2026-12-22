@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -98,23 +99,43 @@ func TestReserver_SettleStraddlingExpiryBlocksGatedReserve(t *testing.T) {
 			require.NoError(t, err)
 			reserver := postgres.NewReserverStore(pool, ledgerStore, postgres.NewVerifiedBalanceStore(pool, verifier))
 
-			r1, err := reserver.Reserve(ctx, core.ReserveInput{
-				AccountHolder: holder, CurrencyUID: f.CurrencyUID, Amount: decimal.NewFromInt(100),
-				IdempotencyKey: postgrestest.UniqueKey("straddle-r1"), ExpiresIn: 2 * time.Second,
-			})
-			require.NoError(t, err)
-
 			// Signed outside the transaction (financial.md), posted inside it.
 			authorized, err := ledgerStore.Authorize(ctx, chargeInput(f, holder, postgrestest.UniqueKey("straddle-charge"), decimal.NewFromInt(tc.charged)))
 			require.NoError(t, err)
 
 			// Tx A: settle before expiry, the plain "Settle, then charge"
 			// composition -- no LockForTemplates beforehand.
-			tx, err := pool.Begin(ctx)
-			require.NoError(t, err)
-			defer func() { _ = tx.Rollback(ctx) }()
-			txLedger := ledgerStore.WithDB(tx)
-			require.NoError(t, tc.settle(ctx, reserver.WithDB(tx, txLedger), r1.UID), "settle runs before expiry and must succeed")
+			//
+			// The expiry has to pass on the real clock: tx A holds the row
+			// from here on, and an expiry changed inside it would be invisible
+			// to the gated Reserve. On a machine too slow to settle within the
+			// TTL, start over with twice as long rather than fail.
+			var (
+				r1       *core.Reservation
+				tx       pgx.Tx
+				txLedger *postgres.LedgerStore
+			)
+			for ttl := 2 * time.Second; ; ttl *= 2 {
+				r1, err = reserver.Reserve(ctx, core.ReserveInput{
+					AccountHolder: holder, CurrencyUID: f.CurrencyUID, Amount: decimal.NewFromInt(100),
+					IdempotencyKey: postgrestest.UniqueKey("straddle-r1"), ExpiresIn: ttl,
+				})
+				require.NoError(t, err)
+				tx, err = pool.Begin(ctx)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback(ctx) }()
+				txLedger = ledgerStore.WithDB(tx)
+				err = tc.settle(ctx, reserver.WithDB(tx, txLedger), r1.UID)
+				if err == nil {
+					break
+				}
+				require.NoError(t, tx.Rollback(ctx))
+				var expired bool
+				require.NoError(t, pool.QueryRow(ctx,
+					"SELECT expires_at <= clock_timestamp() FROM reservations WHERE uid = $1::uuid", r1.UID).Scan(&expired))
+				require.True(t, expired && ttl < time.Minute, "settle runs before expiry and must succeed (ttl %v): %v", ttl, err)
+				require.NoError(t, reserver.Release(ctx, core.ReleaseInput{ReservationUID: r1.UID, IdempotencyKey: postgrestest.UniqueKey("straddle-retry")}))
+			}
 
 			time.Sleep(time.Until(r1.ExpiresAt) + 300*time.Millisecond)
 

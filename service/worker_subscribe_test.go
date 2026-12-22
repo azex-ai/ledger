@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/service/delivery"
 )
 
@@ -19,12 +21,15 @@ import (
 
 // fakeEventPoller hands out a fixed batch of events once, then returns empty.
 type fakeEventPoller struct {
+	mu        sync.Mutex // the worker writes while testwait.RunUntil reads
 	events    []delivery.PendingEvent
 	delivered []int64
 	retried   []int64
 }
 
 func (f *fakeEventPoller) GetPendingEvents(_ context.Context, limit int) ([]delivery.PendingEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if len(f.events) == 0 {
 		return nil, nil
 	}
@@ -38,15 +43,28 @@ func (f *fakeEventPoller) GetPendingEvents(_ context.Context, limit int) ([]deli
 }
 
 func (f *fakeEventPoller) MarkDelivered(_ context.Context, id int64, _ time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.delivered = append(f.delivered, id)
 	return nil
 }
 
 func (f *fakeEventPoller) MarkRetry(_ context.Context, id int64, _ time.Time, _ time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.retried = append(f.retried, id)
 	return nil
 }
 func (f *fakeEventPoller) MarkDead(_ context.Context, _ int64, _ time.Time) error { return nil }
+
+// settled reports whether n events have been marked delivered or retried.
+func (f *fakeEventPoller) settled(n int) func() bool {
+	return func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.delivered)+len(f.retried) >= n
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -75,11 +93,7 @@ func TestWorker_Subscribe_HandlerReceivesEvent(t *testing.T) {
 	// Give event_callback one tick — use a very short interval.
 	worker.config.EventDeliveryInterval = 5 * time.Millisecond
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	err := worker.Run(ctx)
-	require.NoError(t, err)
+	require.NoError(t, testwait.RunUntil(t, worker.Run, poller.settled(1)))
 
 	// Handler must have been invoked with event evt-1.
 	assert.Equal(t, "evt-1", receivedUID.Load(), "expected handler to receive event evt-1")
@@ -114,11 +128,7 @@ func TestWorker_Subscribe_HandlerErrorDoesNotBlockQueue(t *testing.T) {
 	}))
 	worker.config.EventDeliveryInterval = 5 * time.Millisecond
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-
-	err := worker.Run(ctx)
-	require.NoError(t, err)
+	require.NoError(t, testwait.RunUntil(t, worker.Run, poller.settled(2)))
 
 	// Both events should have been processed despite the error on event 1;
 	// event 1 goes to retry (not delivered), event 2 is delivered.
@@ -252,9 +262,7 @@ func TestWorker_SubscribeAfterPoller_UsesTheStoredPoller(t *testing.T) {
 	}))
 	worker.config.EventDeliveryInterval = 5 * time.Millisecond
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	require.NoError(t, worker.Run(ctx))
+	require.NoError(t, testwait.RunUntil(t, worker.Run, poller.settled(1)))
 
 	assert.Equal(t, "evt-7", got.Load(), "the handler must receive the event the pre-set poller returns")
 	assert.Equal(t, []int64{7}, poller.delivered)

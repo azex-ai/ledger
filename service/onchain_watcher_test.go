@@ -17,6 +17,7 @@ import (
 
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/postgres"
 	"github.com/azex-ai/ledger/service"
 )
@@ -784,9 +785,9 @@ func TestOnchain_Watch_SkipsWhenAnotherReplicaHoldsTheLock(t *testing.T) {
 		_ = conn.QueryRow(ctx, "SELECT pg_advisory_unlock($1)", lockKey).Scan(&released)
 	}()
 
-	runCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
-	_ = h.svc.Run(runCtx)
+	require.NoError(t, testwait.RunUntil(t, h.svc.Run, func() bool {
+		return h.metrics.skippedCount(fmt.Sprintf("onchain_watch:%d", chainID)) > 0
+	}))
 
 	assert.Empty(t, h.reader.fetchWindows(),
 		"the watcher must skip its tick entirely while another replica holds the per-chain lock")
@@ -813,11 +814,7 @@ func TestOnchain_Watch_RunsWhenLockIsFree(t *testing.T) {
 	require.NoError(t, err)
 	h.reader.setLatestBlock(chainID, 100)
 
-	runCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
-	_ = h.svc.Run(runCtx)
-
-	assert.NotEmpty(t, h.reader.fetchWindows(), "with no competing holder the watcher must still scan")
+	require.NoError(t, testwait.RunUntil(t, h.svc.Run, func() bool { return len(h.reader.fetchWindows()) > 0 }), "with no competing holder the watcher must still scan")
 }
 
 // onchainDepsWithoutReorgRecorder builds a dependency set with a ChainReader
@@ -1147,15 +1144,13 @@ func setBookingUpdatedAt(t *testing.T, pool *pgxpool.Pool, bookingUID string, of
 // call from Run and this test goes green while that hole reopens.
 func TestOnchain_Run_RefusesCyclicInstalledDepositLifecycle(t *testing.T) {
 	chains := chainSetWithCeilings(1, "0xusdttoken", "USDT-cyclic", 2, core.UnboundedAutoCredit, decimal.Zero)
-	h := setupOnchain(t, chains, []string{"USDT-cyclic"})
+	h := setupOnchain(t, chains, []string{"USDT-cyclic"}, service.WithRecheckInterval(10*time.Millisecond))
 	ctx := context.Background()
 
 	// Sanity: as installed by presets, the lifecycle is acyclic and Run's
 	// startup checks pass. Without this the assertion below could be
 	// satisfied by any unrelated startup failure.
-	runCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	require.NoError(t, h.svc.Run(runCtx))
+	require.NoError(t, testwait.RunUntil(t, h.svc.Run, h.metrics.ticked("onchain_recheck")))
 
 	// Now add the cycle to the row service.Onchain actually reads.
 	_, err := h.pool.Exec(ctx, `
@@ -1167,9 +1162,9 @@ func TestOnchain_Run_RefusesCyclicInstalledDepositLifecycle(t *testing.T) {
 		 WHERE code = 'deposit'`)
 	require.NoError(t, err)
 
-	runCtx2, cancel2 := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel2()
-	err = h.svc.Run(runCtx2)
+	runCtx, cancel := context.WithTimeout(ctx, testwait.Guard)
+	defer cancel()
+	err = h.svc.Run(runCtx)
 	require.Error(t, err, "a cyclic installed deposit lifecycle must refuse to start")
 	assert.ErrorIs(t, err, core.ErrInvalidInput)
 	assert.Contains(t, err.Error(), "cycle")

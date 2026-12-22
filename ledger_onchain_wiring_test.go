@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/azex-ai/ledger"
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/service"
 )
 
@@ -28,6 +30,14 @@ import (
 // I-R1 found EventStore.SetLogger with a setter, 22 lines of doc, and zero
 // call sites. Both wiring lines below would fail exactly that way if they
 // were removed, so each has a pin whose subject IS the line.
+
+// skippedTickMetrics counts ticks skipped because another holder had the lock.
+type skippedTickMetrics struct {
+	core.NoopMetrics
+	skipped atomic.Int64
+}
+
+func (m *skippedTickMetrics) JobTickSkippedLocked(string) { m.skipped.Add(1) }
 
 // wiringChainReader is a core.ChainReader that only counts calls -- enough
 // to tell "the watcher ran this tick" from "it did not", which is what the
@@ -140,7 +150,8 @@ func TestServiceEnableOnchain_WiresTheReorgRecorder(t *testing.T) {
 // derivation it is trying to collide with.
 func TestServiceEnableOnchain_WiresTheAdvisoryLockPool(t *testing.T) {
 	pool := postgrestest.SetupDB(t)
-	svc, err := ledger.New(pool)
+	metrics := &skippedTickMetrics{}
+	svc, err := ledger.New(pool, ledger.WithMetrics(metrics))
 	require.NoError(t, err)
 
 	reader := &wiringChainReader{}
@@ -174,9 +185,7 @@ func TestServiceEnableOnchain_WiresTheAdvisoryLockPool(t *testing.T) {
 		t.Fatal("test setup: the competing LockedJob never acquired the lock")
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
-	require.NoError(t, onchain.Run(runCtx))
+	require.NoError(t, testwait.RunUntil(t, onchain.Run, func() bool { return metrics.skipped.Load() > 0 }))
 
 	latestBlock, fetches := reader.calls()
 	assert.Zero(t, latestBlock, "the watcher must not scan while another replica holds the per-chain lock")
@@ -188,10 +197,8 @@ func TestServiceEnableOnchain_WiresTheAdvisoryLockPool(t *testing.T) {
 	// Positive contrast: an election that never elects anyone fails exactly
 	// like no election at all, so the assertion above must be able to be
 	// false (working-agreements §3).
-	freeCtx, cancelFree := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancelFree()
-	require.NoError(t, onchain.Run(freeCtx))
-
-	latestBlock, _ = reader.calls()
-	assert.NotZero(t, latestBlock, "with the lock free the watcher must scan")
+	require.NoError(t, testwait.RunUntil(t, onchain.Run, func() bool {
+		latestBlock, _ := reader.calls()
+		return latestBlock > 0
+	}), "with the lock free the watcher must scan")
 }

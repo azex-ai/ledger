@@ -74,12 +74,12 @@ func (f pendingExpiryFixture) pending(t *testing.T, holder int64) decimal.Decima
 }
 
 // expiryGap separates "old" pending journals from "fresh" ones in the tests
-// that need both on one dimension. journals.created_at is append-only
-// (migration 018), so the only way to age a journal is to wait; the sweep
-// threshold sits in the middle of the gap so neither side is near the cutoff.
+// that need both on one dimension: postgrestest.AgeJournals moves what was
+// written so far that far back. The sweep threshold sits in the middle of the
+// gap, so a fresh journal stays fresh however long the test takes.
 const (
-	expiryGap       = 1200 * time.Millisecond
-	expiryThreshold = 600 * time.Millisecond
+	expiryGap       = time.Hour
+	expiryThreshold = 30 * time.Minute
 )
 
 // TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettled
@@ -99,7 +99,7 @@ func TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettl
 
 	f.add(t, user, 100, "f7a-old-add")
 	f.confirm(t, user, 100, "f7a-old-confirm")
-	time.Sleep(expiryGap)
+	postgrestest.AgeJournals(t, f.pool, expiryGap)
 	f.add(t, user, 100, "f7a-fresh-add")
 
 	cancelled, err := f.ps.ExpirePendingOlderThan(context.Background(), expiryThreshold)
@@ -121,7 +121,7 @@ func TestPendingStore_ExpirePendingOlderThan_PartialSettleCancelsOnlyStaleRemain
 
 	f.add(t, user, 100, "f7b-old-add")
 	f.confirm(t, user, 30, "f7b-old-confirm")
-	time.Sleep(expiryGap)
+	postgrestest.AgeJournals(t, f.pool, expiryGap)
 	f.add(t, user, 50, "f7b-fresh-add")
 
 	cancelled, err := f.ps.ExpirePendingOlderThan(context.Background(), expiryThreshold)
@@ -264,7 +264,7 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 	f.add(t, stuck, 100, "f7e-stuck-old-add") // never confirms
 	f.add(t, control, 100, "f7e-control-old-add")
 	f.confirm(t, control, 100, "f7e-control-old-confirm") // confirmed before the cutoff
-	time.Sleep(expiryGap)
+	postgrestest.AgeJournals(t, f.pool, expiryGap)
 	f.add(t, stuck, 100, "f7e-stuck-fresh-add")
 	f.confirm(t, stuck, 100, "f7e-stuck-fresh-confirm") // the active depositor's next deposit
 	f.add(t, control, 40, "f7e-control-fresh-add")      // ordinary fresh pending
@@ -315,11 +315,7 @@ func TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit(t *test
 	for i := range holders {
 		f.add(t, holderOf(i), 100, fmt.Sprintf("f7f-old-%d", i))
 	}
-	// Wider than expiryGap/expiryThreshold: the staggered burst plus the
-	// trailing sweep must finish while the fresh 30 is still inside the
-	// threshold, or the trailing sweep would (rightly) release it.
-	const raceGap, raceThreshold = 3 * time.Second, 2 * time.Second
-	time.Sleep(raceGap)
+	postgrestest.AgeJournals(t, f.pool, expiryGap)
 
 	var (
 		wg          sync.WaitGroup
@@ -331,7 +327,7 @@ func TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit(t *test
 	for k := range sweepErrs {
 		wg.Go(func() {
 			<-start
-			_, sweepErrs[k] = f.ps.ExpirePendingOlderThan(ctx, raceThreshold)
+			_, sweepErrs[k] = f.ps.ExpirePendingOlderThan(ctx, expiryThreshold)
 		})
 	}
 	for i := range holders {
@@ -362,7 +358,7 @@ func TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit(t *test
 	}
 	// A sweeper that lost every race on some holder leaves it to the next
 	// call: run one more, uncontended, before judging the end state.
-	_, err := f.ps.ExpirePendingOlderThan(ctx, raceThreshold)
+	_, err := f.ps.ExpirePendingOlderThan(ctx, expiryThreshold)
 	require.NoError(t, err)
 
 	var sweptFirst, confirmedFirst int

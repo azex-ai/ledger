@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/postgres"
 	"github.com/azex-ai/ledger/service"
 )
@@ -319,7 +320,7 @@ func TestOnchain_Run_RefusesTokenDecimalsAboveCurrencyExponent(t *testing.T) {
 	_, err := h.currencies.CreateCurrency(ctx, core.CurrencyInput{Code: "USDC-6", Name: "USDC-6", Exponent: 6})
 	require.NoError(t, err)
 
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, testwait.Guard)
 	defer cancel()
 	err = h.rewire(t, chains).Run(runCtx)
 	require.Error(t, err, "a configuration that dead-letters every fractional deposit must not start")
@@ -412,22 +413,16 @@ func TestOnchain_Run_EveryJobReportsItsTicks(t *testing.T) {
 	)
 	h.reader.setLatestBlock(chainID, 100)
 
-	// The registration-rescan loop ticks every second (not configurable), so
-	// the window has to outlast one of its ticks.
-	runCtx, cancel := context.WithTimeout(context.Background(), 1300*time.Millisecond)
-	defer cancel()
-	require.NoError(t, h.svc.Run(runCtx), "Run exits cleanly on context cancellation")
-
-	completed, failed := h.metrics.tickCounts()
-	for _, job := range []string{
+	// Every job must report the outcome of its ticks -- otherwise a stalled
+	// loop looks exactly like an idle one.
+	require.NoError(t, testwait.RunUntil(t, h.svc.Run, h.metrics.ticked(
 		"onchain_recheck",
 		"onchain_reorg_recheck",
 		"onchain_registration_rescan",
 		"onchain_watch:1",
-	} {
-		assert.Positive(t, completed[job]+failed[job],
-			"job %q must report the outcome of its ticks -- otherwise a stalled loop looks exactly like an idle one", job)
-	}
+	)), "Run exits cleanly on context cancellation")
+
+	completed, failed := h.metrics.tickCounts()
 	// The watch job's label must be the LockedJob's, so the same job is not
 	// filed under two names across the job_tick_* and job_panicked families.
 	assert.Zero(t, completed["onchain_watch"]+failed["onchain_watch"],

@@ -66,13 +66,14 @@ func TestStoreOpenedTransactions_IgnoreRepeatableReadServerDefault(t *testing.T)
 	fund, err := rcLedger.PostJournal(ctx, f.journalInput(holder, postgrestest.UniqueKey("rr-fund"), decimal.NewFromInt(1000)))
 	require.NoError(t, err)
 	expiring, err := rcReserver.Reserve(ctx, core.ReserveInput{AccountHolder: holder, CurrencyUID: f.CurrencyUID,
-		Amount: decimal.NewFromInt(30), IdempotencyKey: postgrestest.UniqueKey("rr-expire-active"), ExpiresIn: time.Second})
+		Amount: decimal.NewFromInt(30), IdempotencyKey: postgrestest.UniqueKey("rr-expire-active"), ExpiresIn: time.Hour})
 	require.NoError(t, err)
 	partial, err := rcReserver.Reserve(ctx, core.ReserveInput{AccountHolder: holder, CurrencyUID: f.CurrencyUID,
-		Amount: decimal.NewFromInt(40), IdempotencyKey: postgrestest.UniqueKey("rr-expire-settling"), ExpiresIn: time.Second})
+		Amount: decimal.NewFromInt(40), IdempotencyKey: postgrestest.UniqueKey("rr-expire-settling"), ExpiresIn: time.Hour})
 	require.NoError(t, err)
 	require.NoError(t, rcReserver.SettlePartial(ctx, core.SettlePartialInput{ReservationUID: partial.UID, Amount: decimal.NewFromInt(15), IdempotencyKey: postgrestest.UniqueKey("rr-partial")}))
-	time.Sleep(time.Until(partial.ExpiresAt) + 200*time.Millisecond)
+	postgrestest.AgeReservation(t, base, expiring.UID, 2*time.Hour)
+	postgrestest.AgeReservation(t, base, partial.UID, 2*time.Hour)
 
 	// Everything below runs on the REPEATABLE READ-default pool.
 	ledgerStore := postgres.NewLedgerStore(pool)
