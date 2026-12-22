@@ -39,6 +39,7 @@ import (
 
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/postgres"
 )
 
@@ -95,7 +96,7 @@ func setupComposeFixture(t *testing.T, holder int64, bookingClass string) compos
 // "advisory").
 func waitAnyLockWaiter(t *testing.T, pool *pgxpool.Pool, done <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testwait.Guard)
 	for time.Now().Before(deadline) {
 		select {
 		case <-done:
@@ -111,7 +112,7 @@ func waitAnyLockWaiter(t *testing.T, pool *pgxpool.Pool, done <-chan struct{}) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("no backend waited on a lock within 10s")
+	t.Fatalf("no backend waited on a lock within %v", testwait.Guard)
 }
 
 func (c composeFixture) settleInput() core.SettleInput {

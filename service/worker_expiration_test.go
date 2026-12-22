@@ -102,7 +102,8 @@ func TestWorker_Expiration_SkipsWhenAnotherReplicaHoldsTheLock(t *testing.T) {
 	metrics := &recordingOnchainMetrics{}
 	worker := buildTestWorker(t, pool, finder, metrics)
 
-	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return metrics.skippedCount("expiration") > 0 }))
+	// The second skip: by then the first tick has ended, batch included.
+	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return metrics.skippedCount("expiration") > 1 }))
 
 	require.Equal(t, int64(0), finder.calls.Load(),
 		"expiration must skip entirely when another replica already holds the job lock")

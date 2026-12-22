@@ -172,6 +172,10 @@ func TestServiceEnableOnchain_WiresTheAdvisoryLockPool(t *testing.T) {
 	// blocking inside the job so the lock stays held for the window below.
 	held := make(chan struct{})
 	release := make(chan struct{})
+	// Also on failure: while the holder keeps its connection, closing the
+	// pool blocks until the package timeout.
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
 	holder := service.NewLockedJob("onchain_watch:1", func(context.Context) error {
 		close(held)
 		<-release
@@ -181,17 +185,19 @@ func TestServiceEnableOnchain_WiresTheAdvisoryLockPool(t *testing.T) {
 	go func() { holderDone <- holder.Run(ctx) }()
 	select {
 	case <-held:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Guard):
 		t.Fatal("test setup: the competing LockedJob never acquired the lock")
 	}
 
-	require.NoError(t, testwait.RunUntil(t, onchain.Run, func() bool { return metrics.skipped.Load() > 0 }))
+	// The second skip, not the first: by then the first tick has ended, and a
+	// scan it should not have made has been counted.
+	require.NoError(t, testwait.RunUntil(t, onchain.Run, func() bool { return metrics.skipped.Load() > 1 }))
 
 	latestBlock, fetches := reader.calls()
 	assert.Zero(t, latestBlock, "the watcher must not scan while another replica holds the per-chain lock")
 	assert.Zero(t, fetches, "the watcher must not scan while another replica holds the per-chain lock")
 
-	close(release)
+	free()
 	require.NoError(t, <-holderDone)
 
 	// Positive contrast: an election that never elects anyone fails exactly
