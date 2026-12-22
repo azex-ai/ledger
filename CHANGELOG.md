@@ -18,6 +18,11 @@ below note which artifact a change affects.
 
 ### Changed
 
+- The `snapshot_integrity` reconciliation check ends the snapshot day at
+  midnight UTC, as the snapshot writer does, instead of at midnight in the
+  database session's time zone. On a session not in UTC it reported correct
+  snapshots as drift and could miss real drift. No migration; sessions in UTC
+  see no change.
 - `ListHolderTransactions` counts each page journal's holders once instead of
   once per pair of page journals, so a page of 100 no longer runs that count
   10,000 times. Results are unchanged.
