@@ -2,6 +2,8 @@ module github.com/azex-ai/ledger/anchors/r2/internal/s3test
 
 go 1.26.12
 
+toolchain go1.27.5
+
 require github.com/johannesboyne/gofakes3 v1.2.0
 
 require (

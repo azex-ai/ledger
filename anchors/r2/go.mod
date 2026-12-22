@@ -2,6 +2,8 @@ module github.com/azex-ai/ledger/anchors/r2
 
 go 1.26.12
 
+toolchain go1.27.5
+
 require (
 	github.com/aws/aws-sdk-go-v2 v1.45.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.20.2
