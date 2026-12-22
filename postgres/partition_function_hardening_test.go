@@ -55,7 +55,7 @@ func TestLedgerCreateMonthlyPartition_RejectsNameRangeMismatch(t *testing.T) {
 // PartitionStore.EnsureMonthlyPartitions ever actually sends) must still
 // succeed exactly as before 013.
 func TestLedgerCreateMonthlyPartition_AcceptsMatchingNameAndRange(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds a partition
 	ctx := context.Background()
 
 	var created bool
@@ -99,8 +99,8 @@ func TestLedgerCreateMonthlyPartition_AcceptsMatchingNameAndRange(t *testing.T) 
 // DETACH/ATTACH dance, so a loop of them is a write-path outage.
 func TestLedgerRebalanceDefaultPartition_RejectsUnboundedRange(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
-	appPool := newAppPool(t, pool) //nolint:gosec
+	pool := postgrestest.SetupFreshDB(t) // adds partitions
+	appPool := newAppPool(t, pool)       //nolint:gosec
 
 	cases := []struct {
 		name        string

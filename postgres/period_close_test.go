@@ -242,7 +242,7 @@ func TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart(t *testing.T) {
 // Runs the real 033 up/down files against a migrated database: down to the
 // pre-033 shape, seed the disagreement, then up.
 func TestMigration033_RefusesWhenActiveCloseLineWouldChange(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // runs a migration down and up again
 	ctx := context.Background()
 
 	up, err := os.ReadFile("sql/migrations/033_period_close_commit_order.up.sql")
@@ -300,7 +300,7 @@ func TestMigration033_RefusesWhenActiveCloseLineWouldChange(t *testing.T) {
 // Equal close_before values under the two orderings are not a change in
 // the active line, so 033 applies.
 func TestMigration033_AppliesWhenOrderingsAgreeOnTheLine(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // runs a migration down and up again
 	ctx := context.Background()
 
 	up, err := os.ReadFile("sql/migrations/033_period_close_commit_order.up.sql")

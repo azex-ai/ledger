@@ -61,7 +61,7 @@ func assertPermissionDenied(t *testing.T, err error) {
 // access at all to schema_migrations.
 func TestLedgerAppIsLeastPrivilege(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds a partition
 
 	const appPassword = postgrestest.SharedRolePassword
 	err := postgrestest.SetSharedRolePassword(ctx, pool, "ledger_app")
@@ -277,7 +277,7 @@ func TestLedgerAppIsLeastPrivilege(t *testing.T) {
 // it is the same one every other test in this file calls "ledger_app".
 func TestLedgerAppInsertsIntoPartitionCreatedAfterGrant(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds a partition
 
 	const appPassword = postgrestest.SharedRolePassword
 	err := postgrestest.SetSharedRolePassword(ctx, pool, "ledger_app")
