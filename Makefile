@@ -1,4 +1,4 @@
-.PHONY: build test test-clean-db test-short test-submodules test-r2-s3server test-e2e test-consumer vet lint sqlc sqlc-diff db db-docker openapi-check
+.PHONY: build test gate-changed test-clean-db test-short test-submodules test-r2-s3server test-e2e test-consumer vet lint sqlc sqlc-diff db db-docker openapi-check
 
 build:
 	go build ./...
@@ -43,6 +43,11 @@ test-clean-db:
 
 test-short:
 	go test -short -race -count=1 ./...
+
+# The delivery check of one change: vet + race tests of the packages it can affect (all modules),
+# plus every test that reads files outside its package. Scope rules: scripts/gate-changed.sh.
+gate-changed:
+	bash scripts/gate-changed.sh
 
 # chains/evm and anchors/r2 are separate Go modules (kept out of the root
 # module's dependency graph deliberately -- see CLAUDE.md's Gotchas); `go

@@ -4,12 +4,12 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/azex-ai/ledger"
 	"github.com/azex-ai/ledger/internal/postgrestest"
 )
 
@@ -94,7 +94,7 @@ func runGoProgram(t *testing.T, dbURL, src string) {
 	if err := os.WriteFile(mainPath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "run", mainPath)
+	cmd := ledger.GoCommand(t, "run", mainPath)
 	cmd.Env = append(os.Environ(), "DATABASE_URL="+dbURL)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -875,7 +875,7 @@ func runGoBuild(t *testing.T, src string) {
 	if err := os.WriteFile(mainPath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "build", "-o", os.DevNull, mainPath)
+	cmd := ledger.GoCommand(t, "build", "-o", os.DevNull, mainPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("README example failed to COMPILE:\n--- generated program ---\n%s\n--- output ---\n%s\n--- error ---\n%v",

@@ -5,11 +5,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/azex-ai/ledger"
 )
 
 // changelog_breaking_test.go is the "readme_api_surface_test.go, but for the
@@ -77,7 +78,7 @@ func TestChangelogListsBreakingGoAPIChanges(t *testing.T) {
 	}
 
 	files := []string{"ledger.go"}
-	coreFiles, err := exec.Command("git", "ls-tree", "-r", "--name-only", "HEAD", "--", "core/").Output()
+	coreFiles, err := ledger.GitCommand("ls-tree", "-r", "--name-only", "HEAD", "--", "core/").Output()
 	if err != nil {
 		t.Fatalf("git ls-tree core/: %v", err)
 	}
@@ -181,7 +182,7 @@ func memberCallNeedle(symbol string) string {
 // excluding the ledger-react-vX.Y.Z tags (a different artifact, versioned
 // independently -- see CHANGELOG.md's intro).
 func lastReleaseTag() (string, error) {
-	out, err := exec.Command("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*").Output()
+	out, err := ledger.GitCommand("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*").Output()
 	if err != nil {
 		return "", err
 	}
@@ -192,7 +193,7 @@ func lastReleaseTag() (string, error) {
 // exist there.
 func gitShow(rev, path string) (string, error) {
 	var out bytes.Buffer
-	cmd := exec.Command("git", "show", rev+":"+path)
+	cmd := ledger.GitCommand("show", rev+":"+path)
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
 		return "", err
