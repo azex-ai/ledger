@@ -111,6 +111,38 @@ func TestRestoreUndoesEverythingATestLeaves(t *testing.T) {
 	}
 }
 
+// TestRestoreUndoesBloatOfEmptyTables: a table that is empty again still has
+// the file size, and the planner's row count, of what was in it.
+func TestRestoreUndoesBloatOfEmptyTables(t *testing.T) {
+	ctx := context.Background()
+	base, name := stampedCopy(t)
+	conn := connectTo(t, base, name)
+	// Rolled back, inserted and deleted, and merely analyzed while empty.
+	for _, sql := range []string{
+		`BEGIN; INSERT INTO currencies (uid, code, name) SELECT gen_random_uuid(), 'C' || i, 'x' FROM generate_series(1, 5000) i; ROLLBACK`,
+		`SET session_replication_role = replica;
+		 INSERT INTO config_table_changes (table_name, old_row, new_row, changed_by) SELECT 'left', '{}', '{}', 'left' FROM generate_series(1, 5000);
+		 DELETE FROM config_table_changes;
+		 RESET session_replication_role`,
+		`VACUUM ANALYZE reservations`,
+	} {
+		_, err := conn.Exec(ctx, sql)
+		require.NoError(t, err)
+	}
+	const leftovers = `SELECT coalesce(string_agg(format('%s: %s bytes, reltuples %s', oid::regclass, pg_relation_size(oid), reltuples), '; ' ORDER BY oid), '')
+		FROM pg_class WHERE oid = ANY (ARRAY['currencies', 'config_table_changes', 'reservations']::regclass[])
+		  AND (pg_relation_size(oid) > 0 OR reltuples >= 0)`
+	var left string
+	require.NoError(t, conn.QueryRow(ctx, leftovers).Scan(&left))
+	for _, table := range []string{"currencies", "config_table_changes", "reservations"} {
+		require.Contains(t, left, table+":", "the test no longer leaves anything behind")
+	}
+
+	require.NoError(t, restore(base, name))
+	require.NoError(t, connectTo(t, base, name).QueryRow(ctx, leftovers).Scan(&left))
+	require.Empty(t, left)
+}
+
 // TestStructureSignatureSeesEveryChange applies each change in a transaction
 // that is rolled back, so one database serves them all.
 func TestStructureSignatureSeesEveryChange(t *testing.T) {

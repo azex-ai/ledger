@@ -251,17 +251,20 @@ BEGIN
 	PERFORM set_config('ledger_test.contents', jsonb_build_object('rows', all_rows, 'sequences', positions)::text, false);
 END $$`
 
-// resetSQL empties the tables that have rows and puts back the rows and
-// sequence positions of the stamp. Only filled tables are truncated: TRUNCATE
-// gives a table and each of its indexes new files, whereas looking into an
-// empty one costs microseconds. TRUNCATE rather than DELETE, because dead
+// resetSQL empties the tables that were used and puts back the rows and
+// sequence positions of the stamp. TRUNCATE rather than DELETE, because dead
 // rows and the size of the files would carry over into the next test's query
-// plans, as would the planner statistics removed at the end.
+// plans, as would the planner statistics removed at the end. For the same
+// reason "used" is not "has rows": a rolled back or deleted row leaves the
+// file grown, and VACUUM or ANALYZE of an empty table leaves reltuples 0,
+// which the planner treats differently from a new table's -1. Untouched
+// tables are skipped: TRUNCATE gives a table and each of its indexes new
+// files, whereas this check costs microseconds.
 const resetSQL = `DO $$
 DECLARE
 	r record;
 	wanted jsonb;
-	filled boolean;
+	used boolean;
 	targets text[] := '{}';
 	column_list text;
 BEGIN
@@ -269,8 +272,11 @@ BEGIN
 	FROM pg_database WHERE datname = current_database();
 	PERFORM set_config('session_replication_role', 'replica', true);
 	FOR r IN ` + userTables + ` LOOP
-		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', r.name) INTO filled;
-		IF filled OR wanted -> 'rows' ? r.name THEN
+		-- pg_partition_tree returns nothing for a table without partitions.
+		SELECT EXISTS (SELECT 1 FROM pg_class c
+			WHERE (c.oid = r.oid OR c.oid IN (SELECT relid FROM pg_partition_tree(r.oid)))
+			  AND c.relkind = 'r' AND (pg_relation_size(c.oid) > 0 OR c.reltuples >= 0)) INTO used;
+		IF used OR wanted -> 'rows' ? r.name THEN
 			targets := targets || r.name;
 		END IF;
 	END LOOP;
