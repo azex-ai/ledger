@@ -23,6 +23,7 @@ import (
 // Each walk is also checked against the journal ids read straight from the
 // entries, so two forms that are wrong in the same way do not pass.
 func TestListHolderTransactions_MaterializedMatchesInlined(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

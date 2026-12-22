@@ -13,6 +13,7 @@ import (
 )
 
 func TestJournalIdempotencyStoredTimePrecision(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"pool_signed", "pool_unsigned", "tx_unsigned", "authorized_pool", "authorized_tx"} {
 		t.Run(mode, func(t *testing.T) {
 			pool := postgrestest.SetupDB(t)

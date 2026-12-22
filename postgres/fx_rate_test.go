@@ -31,6 +31,7 @@ import (
 // currency at 100x the correct figure and BOTH journals are accepted, no error,
 // no warning. Rate correctness is the caller's, in full.
 func TestFX_LedgerDoesNotCheckTheRate(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

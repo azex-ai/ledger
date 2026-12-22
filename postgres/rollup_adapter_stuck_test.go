@@ -19,6 +19,7 @@ import (
 // recoverable via ResetRollupClaim -- the only write path back into
 // DequeueRollupBatch's eligible set for such a row.
 func TestRollupAdapter_StuckRollups(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)

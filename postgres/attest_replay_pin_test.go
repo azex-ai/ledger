@@ -53,6 +53,7 @@ import (
 // -- the part that was red before the fix -- the authorization intent a replay
 // produces is not labelled with the forged/pre-key verdict.
 func TestPostJournal_IdempotentReplayNeverInsertsUnsignedRow(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -109,6 +110,7 @@ func countJournals(t testing.TB, pool *pgxpool.Pool, ctx context.Context) int64 
 // hardcoded core.AuthStatusUnsignedNoAttestor -- the verdict VerifyLedger
 // reads as suspected forgery -- turns it red too.
 func TestAttestJournal_ReplayIsFlaggedAndReportsTheStoredStatus(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -144,6 +146,7 @@ func TestAttestJournal_ReplayIsFlaggedAndReportsTheStoredStatus(t *testing.T) {
 // correct row to write, so none may be written. Changing that guard to
 // `if false` (the reviewer's P6b) turns this red.
 func TestPostJournalWithQueries_RefusesReplayFlaggedAuth(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)

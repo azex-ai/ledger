@@ -87,6 +87,7 @@ func setupSignedHoldFixture(t *testing.T, pool *pgxpool.Pool, holder int64, keyI
 //	           from the row's own uid/operation/amount/key/created_at, which
 //	           are not the ones that were signed.
 func TestReserve_SignedDischarge_ForgedClaimDischargesNothing(t *testing.T) {
+	t.Parallel()
 	// Deposit 1001, reserve 1000: the spare 1 lets the "replayed" variant
 	// mint a genuine donor claim of its own without competing with the
 	// reservation under test for the balance, and is small enough that the
@@ -218,6 +219,7 @@ func forgeReleaseReceipt(t *testing.T, h holdFixture, reservationUID, keyPrefix 
 //	settle + journal:   hold -> 0, base fell by the settled amount
 //	partial + finalize: hold -> unsettled remainder, then -> 0
 func TestReserve_SignedDischarge_RestoresAvailabilityImmediately(t *testing.T) {
+	t.Parallel()
 	t.Run("a signed Release returns the whole amount at once", func(t *testing.T) {
 		pool := postgrestest.SetupDB(t)
 		ctx := context.Background()
@@ -312,6 +314,7 @@ func TestReserve_SignedDischarge_RestoresAvailabilityImmediately(t *testing.T) {
 // reason the whole reservation (not just the tampered claim) falls back to
 // holding in full.
 func TestReserve_SignedDischarge_RejectsTamperedAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	h := setupSignedHoldFixture(t, pool, 9507, "ed25519-signed-hold-tampered", 1000)
@@ -375,6 +378,7 @@ func TestReserve_SignedDischarge_RejectsTamperedAmount(t *testing.T) {
 // is what makes "no Attestor => zero behaviour change" a checked claim
 // instead of a comment.
 func TestReserve_SignedDischarge_NoAttestorKeepsConservativeHold(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -407,6 +411,7 @@ func TestReserve_SignedDischarge_NoAttestorKeepsConservativeHold(t *testing.T) {
 // queued behind that lock and must hold in full -- the over-sell race
 // I-4/I-11 exist to close.
 func TestReserve_SignedDischarge_RecomputedUnderLock(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	h := setupSignedHoldFixture(t, pool, 9510, "ed25519-signed-hold-lock", 1000)
@@ -456,6 +461,7 @@ func TestReserve_SignedDischarge_RecomputedUnderLock(t *testing.T) {
 // must therefore survive them. Signing changes which discharges count, never
 // whether an expired reservation may settle.
 func TestReserverStore_SignedDischarge_RefusesExpiredSettlement(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	h := setupSignedHoldFixture(t, pool, 9511, "ed25519-signed-hold-expired", 10000)
@@ -491,6 +497,7 @@ func TestReserverStore_SignedDischarge_RefusesExpiredSettlement(t *testing.T) {
 // a remote signer, and a lost-response retry loop must not turn into a
 // signing-rate problem.
 func TestReserve_SignedDischarge_ReplayDoesNotResign(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

@@ -59,6 +59,7 @@ import (
 // ledger_app/ledger_ro GRANT -- that is this pin doing its job, not a bug
 // in it.
 func TestGrantCoverage_EveryTableHasExpectedLedgerAppAndLedgerRoGrants(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -464,6 +465,7 @@ func queryAppendOnlyGuardedTables(t *testing.T, pool *pgxpool.Pool) map[string]b
 // does not cover sequences at all; role_usage_grants only reports USAGE) --
 // this queries pg_class.relacl directly via aclexplode to get the real ACL.
 func TestGrantCoverage_EverySequenceHasExpectedGrants(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

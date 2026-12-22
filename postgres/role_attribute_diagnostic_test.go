@@ -37,6 +37,7 @@ import (
 var roleAttrArray = regexp.MustCompile(`(?m)^\s*(attrs|held_as|clauses)\s+CONSTANT text\[\] := ARRAY\[([^\]]*)\];`)
 
 func TestMigration007_DiagnosticNamesTheHeldAttributeNotTheClearingClause(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("sql/migrations/007_role_hardening_and_partition_security_definer.up.sql")
 	require.NoError(t, err)
 	sql := string(raw)

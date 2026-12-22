@@ -31,6 +31,7 @@ import (
 )
 
 func TestConfigHistory_ReadsBackATamperedRule(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	svc, err := ledger.New(pool)
@@ -134,6 +135,7 @@ func TestConfigHistory_ReadsBackATamperedRule(t *testing.T) {
 // The DB layer's answer to that was detection rather than prevention, which
 // only counts as detection if something reads the record.
 func TestConfigHistory_ReadsScanCursorWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	svc, err := ledger.New(pool)

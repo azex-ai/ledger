@@ -49,6 +49,7 @@ import (
 )
 
 func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 	raw := postgrestest.SetupRawDB(t)
 
@@ -91,6 +92,7 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 }
 
 func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 	raw := postgrestest.SetupRawDB(t)
 

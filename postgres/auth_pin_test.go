@@ -144,6 +144,7 @@ func (failingAttestor) Sign(ctx context.Context, digest []byte) ([]byte, string,
 // I-26: a journal posted through PostJournal with an Attestor configured
 // carries a signature that VerifyJournalAuth accepts.
 func TestPostJournal_SignsWithConfiguredAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -169,6 +170,7 @@ func TestPostJournal_SignsWithConfiguredAttestor(t *testing.T) {
 // behavior unchanged from before P5 existed -- auth columns stay empty,
 // no error.
 func TestPostJournal_UnsignedWithoutAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -189,6 +191,7 @@ func TestPostJournal_UnsignedWithoutAttestor(t *testing.T) {
 // not trigger a second Attestor.Sign call -- the existing journal (and its
 // existing signature) is returned instead.
 func TestPostJournal_IdempotentReplayDoesNotResign(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -214,6 +217,7 @@ func TestPostJournal_IdempotentReplayDoesNotResign(t *testing.T) {
 // core.ErrAttestorUnavailable) and nothing is persisted -- errors as data
 // (discipline.md §6), no fail-open branch.
 func TestPostJournal_AttestorErrorRejectsPost(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -242,6 +246,7 @@ func TestPostJournal_AttestorErrorRejectsPost(t *testing.T) {
 // auth_digest/auth_signature/auth_key_id -- and the VerifyJournalAuth check
 // that reads them -- tell this journal apart from a genuine one.
 func TestForgedDirectSQLJournalIsUnauthorized(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)

@@ -28,6 +28,7 @@ import (
 // implementation (`return nil, nil`) returns neither and goes red on the
 // length assertion alone.
 func TestSnapshotExtraStore_MergeWithLive_SplicesTodayFromCheckpoint(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

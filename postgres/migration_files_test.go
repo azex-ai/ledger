@@ -30,6 +30,7 @@ var migrationFileName = regexp.MustCompile(`^(\d+)_([a-z0-9_]+)\.(up|down)\.sql$
 // allocated to a task that turned out to need no schema change, and reserving
 // a number ahead of the work that uses it is the whole point of allocating.
 func TestMigrationFiles_UniqueNumbersAndPairedDown(t *testing.T) {
+	t.Parallel()
 	dir := "sql/migrations"
 	entries, err := os.ReadDir(dir)
 	if err != nil {

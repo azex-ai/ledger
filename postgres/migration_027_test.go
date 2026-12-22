@@ -118,6 +118,7 @@ func (f wedgeFixture) postSettlingJournal(ctx context.Context, svc *ledger.Servi
 // belongs: owner-only, audited, and closed to the application credential
 // (see TestMigration027_UnlinkEventJournalIsRefusedForLedgerApp).
 func TestMigration027_UnlinkEventJournalReopensAWedgedBooking(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	svc, err := ledger.New(pool)
@@ -174,6 +175,7 @@ func TestMigration027_UnlinkEventJournalReopensAWedgedBooking(t *testing.T) {
 // I-51 rests on would be advisory -- a squatter could unlink and re-squat at
 // will, and a real settlement could be displaced after the fact.
 func TestMigration027_UnlinkEventJournalIsRefusedForLedgerApp(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	svc, err := ledger.New(pool)
@@ -216,6 +218,7 @@ func TestMigration027_UnlinkEventJournalIsRefusedForLedgerApp(t *testing.T) {
 // link. Returning success in either case would let a runbook step report
 // "done" having done nothing (working-agreements.md §3).
 func TestMigration027_UnlinkEventJournalFailsLoud(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	svc, err := ledger.New(pool)

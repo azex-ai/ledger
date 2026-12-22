@@ -40,6 +40,7 @@ import (
 // as ledger_app for real, via roles_test.go's newAppPool), must now be
 // refused outright.
 func TestJournalEntries_DuplicateIDAcrossPartitions_Rejected(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	appPool := newAppPool(t, pool) //nolint:gosec // test-only credential

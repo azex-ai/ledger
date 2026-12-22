@@ -29,6 +29,7 @@ import (
 )
 
 func TestAssertRuntimeRole_CatchesAConnectionTheACLsDoNotConstrain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
@@ -103,6 +104,7 @@ func TestAssertRuntimeRole_CatchesAConnectionTheACLsDoNotConstrain(t *testing.T)
 // mode: a caller assembling stores directly (server.NewWithConfig, or a
 // composition root that never builds a ledger.Service) still needs the check.
 func TestCheckRuntimeRole_IsUsableWithoutTheFacade(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 

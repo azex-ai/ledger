@@ -13,5 +13,6 @@ import (
 // migration lock, so that it can never interleave with a Migrate. That only
 // works if both sides lock the same key.
 func TestPgtestenvLocksTheClusterMigrationKey(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, int64(postgres.ClusterMigrationLockKeyForTest), pgtestenv.ClusterMigrationLockKey)
 }

@@ -29,6 +29,7 @@ import (
 // taken. GetSnapshotBalances(D) must reflect the true 150, not the cached
 // 100.
 func TestRollupAdapter_GetSnapshotBalances_BackdatedEntryInvalidatesCache(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	adapter := postgres.NewRollupAdapter(pool)
@@ -158,6 +159,7 @@ func findBalance(balances []core.Balance, holder int64, currencyUID, classificat
 // journal_entries actually says as of that date, and the way to keep a fourth
 // reader from reopening this is to state the property, not the values.
 func TestSnapshotSelfHeal_AllAsOfReadersAgree(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

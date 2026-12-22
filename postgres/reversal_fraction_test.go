@@ -54,6 +54,7 @@ func seedFractionFixture(t *testing.T) (store *postgres.LedgerStore, ctx context
 // of the remainder. The exact remainder 33.33 is then only reachable via the
 // 1/1 "reverse everything remaining" form.
 func TestReverseJournalFraction_ConservationAndRemainderCompletion(t *testing.T) {
+	t.Parallel()
 	store, ctx, jID, curID, clsWallet, _ := seedFractionFixture(t)
 
 	totalReversed := decimal.Zero
@@ -92,6 +93,7 @@ func TestReverseJournalFraction_ConservationAndRemainderCompletion(t *testing.T)
 }
 
 func TestReverseJournalFraction_OverReversalRejected(t *testing.T) {
+	t.Parallel()
 	store, ctx, jID, _, _, _ := seedFractionFixture(t)
 
 	_, err := store.ReverseJournalFraction(ctx, jID, 2, 3, "first", postgrestest.UniqueKey("frac-2-3"))
@@ -109,6 +111,7 @@ func TestReverseJournalFraction_OverReversalRejected(t *testing.T) {
 }
 
 func TestReverseJournalFraction_IdempotentReplay(t *testing.T) {
+	t.Parallel()
 	store, ctx, jID, _, _, _ := seedFractionFixture(t)
 
 	key := postgrestest.UniqueKey("frac-replay")
@@ -130,6 +133,7 @@ func TestReverseJournalFraction_IdempotentReplay(t *testing.T) {
 // serialize on the original journal's row lock; conservation holds no matter
 // which wins.
 func TestReverseJournalFraction_ConcurrentConservation(t *testing.T) {
+	t.Parallel()
 	store, ctx, jID, _, _, _ := seedFractionFixture(t)
 
 	const racers = 4 // 4 × 1/3 — at most two more may succeed after the first
@@ -162,6 +166,7 @@ func TestReverseJournalFraction_ConcurrentConservation(t *testing.T) {
 }
 
 func TestReverseJournalFraction_MultiCurrencyBalancesPerCurrency(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -195,6 +200,7 @@ func TestReverseJournalFraction_MultiCurrencyBalancesPerCurrency(t *testing.T) {
 
 // Full-vs-partial exclusivity matrix (revised I-2 semantics).
 func TestReverseJournal_MutualExclusionWithFraction(t *testing.T) {
+	t.Parallel()
 	store, ctx, jID, _, _, _ := seedFractionFixture(t)
 
 	// Partial first → full ReverseJournal is rejected (would double-count).
@@ -219,6 +225,7 @@ func TestReverseJournal_MutualExclusionWithFraction(t *testing.T) {
 // 200% reversal. Exactly one racer may win; every loser must get ErrConflict
 // (or an idempotent replay of the winner's journal, never a second reversal).
 func TestReverseJournal_ConcurrentFullReversals_OnlyOneWins(t *testing.T) {
+	t.Parallel()
 	store, ctx, jID, _, _, _ := seedFractionFixture(t)
 
 	const racers = 4
@@ -264,6 +271,7 @@ func TestReverseJournal_ConcurrentFullReversals_OnlyOneWins(t *testing.T) {
 // conserved (10 < 60), it wrote a valid journal, and it returned nil. Only the
 // holder's remaining balance shows it.
 func TestReverseJournalFraction_RepeatedDimensionCompletesFully(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -318,6 +326,7 @@ func TestReverseJournalFraction_RepeatedDimensionCompletesFully(t *testing.T) {
 // reversal was permanently rejected with an error message pointing at a
 // phantom excess.
 func TestReverseJournalFraction_RepeatedDimensionFractionalSteps(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -394,6 +403,7 @@ func TestReverseJournalFraction_RepeatedDimensionFractionalSteps(t *testing.T) {
 // books really do balance; what is broken is the reversal chain, not the
 // double entry.
 func TestPostJournal_ReversalOfUID_RejectsNonReversingEntries(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	svc, err := ledger.New(pool)
 	require.NoError(t, err)
@@ -463,6 +473,7 @@ func TestPostJournal_ReversalOfUID_RejectsNonReversingEntries(t *testing.T) {
 // arbitrarily long and `cumulativeReversedByDimension` -- which only ever
 // looks one level down -- silently stops describing reality.
 func TestPostJournal_ReversalOfUID_RejectsReversalOfAReversal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	svc, err := ledger.New(pool)
 	require.NoError(t, err)
@@ -513,6 +524,7 @@ func TestPostJournal_ReversalOfUID_RejectsReversalOfAReversal(t *testing.T) {
 // disagree on the same journal -- the fraction API refuses to over-reverse
 // while `PostJournal` posts the identical entries.
 func TestPostJournal_ReversalOfUID_RejectsAmountBeyondRemaining(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	svc, err := ledger.New(pool)
 	require.NoError(t, err)
@@ -589,6 +601,7 @@ func TestPostJournal_ReversalOfUID_RejectsAmountBeyondRemaining(t *testing.T) {
 // asserted the rejection would stay green if the rejection happened after
 // the link was already written.
 func TestPostJournal_EventUID_RejectsUnrelatedJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	svc, err := ledger.New(pool)
 	require.NoError(t, err)

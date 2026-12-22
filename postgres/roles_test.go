@@ -60,6 +60,7 @@ func assertPermissionDenied(t *testing.T, err error) {
 // but cannot DROP/TRUNCATE/ALTER/DELETE anything, anywhere, and has no
 // access at all to schema_migrations.
 func TestLedgerAppIsLeastPrivilege(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // adds a partition
 
@@ -276,6 +277,7 @@ func TestLedgerAppIsLeastPrivilege(t *testing.T) {
 // ledgerd could actually do. There is now exactly one pool in this test, and
 // it is the same one every other test in this file calls "ledger_app".
 func TestLedgerAppInsertsIntoPartitionCreatedAfterGrant(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // adds a partition
 
@@ -348,6 +350,7 @@ func roleURLFromPool(pool *pgxpool.Pool) string {
 // TestRoleAttributes pins the static catalog shape (role attributes +
 // grants) that the behavioral tests above build on.
 func TestRoleAttributes(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -429,6 +432,7 @@ func assertGrants(t *testing.T, pool *pgxpool.Pool, grantee, table string, want 
 // bucket notices: the entries are real, the signatures verify, debits equal
 // credits, and the accounting identity is untouched.
 func TestBalanceRolePromotion_RefusedOnceEntriesExist(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
@@ -472,8 +476,10 @@ func TestBalanceRolePromotion_RefusedOnceEntriesExist(t *testing.T) {
 
 // newAppPool sets a password on ledger_app in the cluster backing pool and
 // returns a fresh pool connected as ledger_app to the same (isolated)
-// database. Tests in this file never run t.Parallel(), so setting the
-// cluster-level role password sequentially per test is safe.
+// database. Every test sets the same password, under a server-wide lock
+// (SetSharedRolePassword), so parallel tests and other processes do not disturb
+// each other.
+//
 // holdACLGuard takes the cluster migration lock in SHARED mode for the rest
 // of the test, so no ACL assertion made through the pools below can observe
 // the window in which TestRoleAttributeHardeningResetsPreExistingPrivileges
@@ -536,6 +542,7 @@ func newRoPool(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 // blow through its min_balance in one statement -- run against a real
 // database and confirmed successful before migration 006 existed.
 func TestAccountPoliciesGuard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -567,6 +574,7 @@ func TestAccountPoliciesGuard(t *testing.T) {
 // subtests was run against a real database as ledger_app and succeeded
 // before migration 006 existed.
 func TestBookingsAndEventsGuards(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -659,6 +667,7 @@ func TestBookingsAndEventsGuards(t *testing.T) {
 // TestAppendOnlyGuards_EveryTriggerRefusesItsMutation, which writes as the
 // owner precisely so that a GRANT cannot stand in for a trigger.
 func TestIdempotencyReceiptTablesRefuseTheAppCredential(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -755,6 +764,7 @@ func TestIdempotencyReceiptTablesRefuseTheAppCredential(t *testing.T) {
 // issued it or why, so the tampering this test performs is no longer
 // invisible even though it still succeeds.
 func TestReconcileScanCursorChangesAudited(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -802,6 +812,7 @@ func TestReconcileScanCursorChangesAudited(t *testing.T) {
 // actor; it answers "this row changed from A to B at time T", which is what
 // was missing.
 func TestConfigTableChangesAudited(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -846,6 +857,7 @@ func TestConfigTableChangesAudited(t *testing.T) {
 // deliveries to any subscriber -- confirmed against a real database before
 // migration 007 existed.
 func TestLedgerRoCannotReadWebhookSecret(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	roPool := newRoPool(t, pool) //nolint:gosec
@@ -908,6 +920,7 @@ func TestLedgerRoCannotReadWebhookSecret(t *testing.T) {
 // then hardens are this test's private ledger_test_<pid>_<n>_app. Only the
 // name differs; the statements are the real migration set's.
 func TestRoleAttributeHardeningResetsPreExistingPrivileges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	isolated := postgrestest.SetupRoleIsolatedRawDB(t)
 	admin, err := pgxpool.New(ctx, isolated.ConnString)
@@ -954,6 +967,7 @@ func TestRoleAttributeHardeningResetsPreExistingPrivileges(t *testing.T) {
 // EXECUTE on it is itself a ledger_app-reachable capability that must not
 // accept an arbitrary identifier.
 func TestPartitionMaintenanceRejectsUnshapedPartitionNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec

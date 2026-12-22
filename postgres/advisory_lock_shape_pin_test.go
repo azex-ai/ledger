@@ -45,6 +45,7 @@ var blockingSessionLock = regexp.MustCompile(`(?i)\bpg_advisory_lock(_shared)?\s
 // non-blocking try_ variants are unaffected: xact locks are what the write
 // paths use by design, and a try_ request never enters the wait queue.
 func TestNoBlockingSessionAdvisoryLocks(t *testing.T) {
+	t.Parallel()
 	root := repoRootForAdvisoryScan(t)
 
 	var hits []string

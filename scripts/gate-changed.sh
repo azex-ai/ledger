@@ -9,7 +9,7 @@
 # the root package: its tests check the documents and the public API against the whole module, and
 # their inputs (other packages' sources, README, docs) are not in the import graph. Results may come
 # from the Go test cache, so a rerun of unchanged code is cheap; `make test` is the uncached run. The
-# timeout is `make test`'s: package postgres takes 7-8 minutes with -race on a busy machine.
+# timeout is `make test`'s: package postgres takes 1-3 minutes with -race, more on a busy machine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -92,7 +92,7 @@ done <"$tmp/reading" | sort -u >"$tmp/readers"
 
 status=0
 echo "gate-changed: base ${base:0:12}, ${#packages[@]} package(s)" >&2
-echo "gate-budget: 1800" # read by the delivery gate, whose default limit is 600 s; postgres alone may take 480 s
+echo "gate-budget: 1800" # read by the delivery gate, whose default limit is 600 s, too short on a busy machine
 if [ ${#packages[@]} -gt 0 ]; then
 	printf '  %s\n' "${packages[@]}" >&2
 	go vet "${packages[@]}"

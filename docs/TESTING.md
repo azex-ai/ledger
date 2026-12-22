@@ -68,9 +68,12 @@ a full suite into a successful skip.
   `ledger_test_<pid>_<n>` databases whose process no longer holds its lock and
   that nobody is connected to, and shared databases that are unlocked and either
   unfinished or, for another fingerprint, older than 24 hours.
-- **Connections.** At most 6 test processes server-wide have databases at a time
-  (`LEDGER_TEST_PG_MAX_PROCS`); the others wait. Each pool from the fixture has
-  at most 8 connections. A connection the server refuses for lack of slots is
+- **Connections.** At most 6 tests server-wide have databases at a time
+  (`LEDGER_TEST_PG_MAX_TESTS`), whichever process, worktree or parallel test
+  they are in; the others wait. A test and its subtests count once, however
+  many databases they set up. Each pool from the fixture has at most 8
+  connections: `TestLedgerStore_PostJournal_ConcurrentSameKey` and others
+  race 8 or more callers. A connection the server refuses for lack of slots is
   retried for a minute.
 - **Tracing.** `LEDGER_TEST_DB_TRACE=<file>` appends a line for every database
   created, dropped, reused or found changed (with the test that changed it).
@@ -136,6 +139,24 @@ psql -h 127.0.0.1 -U dev -d postgres -c \
 
 Neither global package serialization nor retries are a substitute for
 isolation.
+
+## Parallel tests
+
+Tests of package `postgres` call `t.Parallel()` first thing; `TestMain` runs at
+most 4 at once (`-parallel` overrides it). A new test there should do the same.
+It stays serial, with a `// Not parallel: <reason>` comment, when it
+
+- changes state of the process, such as the tracing configuration;
+- holds or contends for the server-wide migration lock for its own sake: the
+  waits are polled every 2 seconds, and parallel tests that share the lock
+  (`holdACLGuard`) would starve it;
+- changes the membership or attributes of the shared `ledger_*` roles.
+
+Serial tests run before all parallel ones, so they never overlap. These are not
+reasons, because they end at the test's own database or transaction: waiting
+for a lock (the helpers look only at `current_database()`), advisory locks
+other than those on the `postgres` database, `SET LOCAL`, roles with names of
+the test's own, letting a lease or TTL run out.
 
 ## Time in tests
 

@@ -18,6 +18,7 @@ import (
 // checkpoint. The old (cached) implementation would have reported zero for the
 // brand-new account because there is no balance_checkpoints row yet.
 func TestPlatformBalance_RealtimeReflectsUnrolledJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -109,6 +110,7 @@ func TestPlatformBalance_RealtimeReflectsUnrolledJournal(t *testing.T) {
 // second read with no rollup tick between them. This exercises the
 // continuously-updating real-time property.
 func TestPlatformBalance_RealtimeReflectsSecondJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -168,6 +170,7 @@ func TestPlatformBalance_RealtimeReflectsSecondJournal(t *testing.T) {
 // without backing it with custodial — making liability exceed custodial — is
 // detected immediately, no rollup tick required.
 func TestPlatformBalance_RealtimeSolvencyCheck(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

@@ -37,6 +37,7 @@ import (
 // and exists for the same reason: the rule must not depend on the next author
 // remembering it.
 func TestPartialGuardTablesAreAudited(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -115,6 +116,7 @@ func TestPartialGuardTablesAreAudited(t *testing.T) {
 // fix. What migration 020 changes is whether it leaves a trace: before, both
 // account_policy_changes and config_table_changes stayed at zero rows.
 func TestAccountPolicyEnforcementKnobChangeIsAudited(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -157,6 +159,7 @@ func TestAccountPolicyEnforcementKnobChangeIsAudited(t *testing.T) {
 // below succeeded and read back with changed_by='ledger_owner' and a
 // changed_at 30 days in the past.
 func TestLedgerAppCannotWriteTheAuditTrail(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -214,6 +217,7 @@ func TestLedgerAppCannotWriteTheAuditTrail(t *testing.T) {
 // these tables. The guard triggers, not the ACL, are what stop that -- and
 // they have to still be in place.
 func TestAuditTrailRowsStayImmutable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
@@ -380,6 +384,7 @@ var unauditedWrites = map[string]string{
 // table-keyed, UPDATE-derived gate reported full coverage over a schema in
 // which not one appended row was recorded anywhere.
 func TestWritableTablesAreAuditedOrClassified(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

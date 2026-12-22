@@ -14,6 +14,7 @@ import (
 )
 
 func TestReservationReader_GetAndTransactionVisibility(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)

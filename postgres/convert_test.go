@@ -21,6 +21,7 @@ import (
 // exercises the branch directly (bypassing pgx) so the behavior is asserted
 // even though the path is otherwise unreachable in production.
 func TestAnyToDecimal_Float64_Rejected(t *testing.T) {
+	t.Parallel()
 	_, err := anyToDecimal(float64(0.1))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, core.ErrPrecisionExceeded)
@@ -31,6 +32,7 @@ func TestAnyToDecimal_Float64_Rejected(t *testing.T) {
 // other anyToDecimal caller relies on (COALESCE(SUM(...), 0) over an empty
 // set arrives here as untyped nil, not 0).
 func TestAnyToDecimal_Nil_IsZero(t *testing.T) {
+	t.Parallel()
 	d, err := anyToDecimal(nil)
 	require.NoError(t, err)
 	assert.True(t, d.IsZero())
@@ -41,6 +43,7 @@ func TestAnyToDecimal_Nil_IsZero(t *testing.T) {
 // int64, string, or *big.Int must still be a hard error, not silently
 // coerced.
 func TestAnyToDecimal_UnsupportedType_Rejected(t *testing.T) {
+	t.Parallel()
 	_, err := anyToDecimal(struct{}{})
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, core.ErrPrecisionExceeded), "unsupported-type error must stay distinct from the float64/precision-loss error")

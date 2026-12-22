@@ -31,6 +31,7 @@ import (
 // PRE-016 deployment -- old template lines, credit-normal equity, guards
 // armed -- and then applies the migration to it.
 func TestMigration016_CorrectsAnAlreadyInstalledDeployment(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

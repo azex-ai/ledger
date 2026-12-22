@@ -17,6 +17,7 @@ import (
 // on every recheck tick must refresh last_seen_at, not append a row -- an
 // operator's queue that grows one entry per tick is not a queue.
 func TestDepositReorgStore_RecordIsIdempotentPerBookingAndKind(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -55,6 +56,7 @@ func TestDepositReorgStore_RecordIsIdempotentPerBookingAndKind(t *testing.T) {
 // the only way off the queue and that a second close-out cannot silently
 // overwrite the first operator's record.
 func TestDepositReorgStore_ResolveClosesOutExactlyOnce(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -82,6 +84,7 @@ func TestDepositReorgStore_ResolveClosesOutExactlyOnce(t *testing.T) {
 // table's CHECK constraint from drifting: a typo must fail as invalid input,
 // not as a constraint violation from three layers down.
 func TestDepositReorgStore_RejectsUnknownKind(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewDepositReorgStore(pool)
 

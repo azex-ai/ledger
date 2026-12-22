@@ -23,6 +23,7 @@ import (
 //
 // Without migration 022 every insert below succeeds and this test fails.
 func TestCheckpointDimensions_RejectOrphanFK(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

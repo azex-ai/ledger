@@ -159,6 +159,7 @@ func (c composeFixture) createBooking(t *testing.T, ctx context.Context, class s
 // core.ErrTransient. The other commits. Before the F1 fix (372b223) Settle
 // held only the R row, T2 was never blocked and nothing deadlocked.
 func TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit(t *testing.T) {
+	t.Parallel()
 	const class = "compose_settle_then_transition"
 	c := setupComposeFixture(t, 97201, class)
 	ctx := context.Background()
@@ -226,6 +227,7 @@ func TestReserver_SettleThenTransition_DeadlocksWithEventLinkedDeposit(t *testin
 // discharges the reservation. The concurrent webhook then queues on the
 // booking row while holding nothing else, and both commit.
 func TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit(t *testing.T) {
+	t.Parallel()
 	const class = "compose_transition_then_settle"
 	c := setupComposeFixture(t, 97202, class)
 	ctx := context.Background()
@@ -283,6 +285,7 @@ func TestReserver_TransitionThenSettle_NoDeadlockWithEventLinkedDeposit(t *testi
 // ReverseJournal in the same transaction, against a concurrent pool-mode
 // reversal of the same journal (journal row -> idempotency -> balance).
 func TestReserver_ReleaseThenReverseJournal_DeadlocksWithConcurrentReversal(t *testing.T) {
+	t.Parallel()
 	c := setupComposeFixture(t, 97203, "")
 	ctx := context.Background()
 	orig, err := c.ledger.PostJournal(ctx, c.vb.journalInput(c.holder, postgrestest.UniqueKey("compose-orig"), decimal.NewFromInt(7)))

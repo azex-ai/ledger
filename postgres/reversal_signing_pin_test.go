@@ -59,6 +59,7 @@ func flipReversalEntries(orig []core.EntryInput) []core.EntryInput {
 // ReverseJournal to call reverseJournalWithQueries without preAuth (the
 // pre-#15 form) reproduces auth_status = unsigned_tx_mode here.
 func TestReverseJournal_SignsWithConfiguredAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -106,6 +107,7 @@ func TestReverseJournal_SignsWithConfiguredAttestor(t *testing.T) {
 // are different reasons and board #15 stops conflating them for reversals in
 // pool mode (see AuthStatusUnsignedTxMode's updated doc comment).
 func TestReverseJournal_UnsignedNoAttestorInPoolMode(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -128,6 +130,7 @@ func TestReverseJournal_UnsignedNoAttestorInPoolMode(t *testing.T) {
 // out to the Attestor there (financial.md), and board #15 does not add a
 // PostAuthorized-equivalent entrypoint for reversals.
 func TestReverseJournal_TxMode_NeverSignsEvenWithAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -156,6 +159,7 @@ func TestReverseJournal_TxMode_NeverSignsEvenWithAttestor(t *testing.T) {
 // exercising the exact two shapes AuthorizeReversal / the post-time digest
 // comparison must agree on.
 func TestReverseJournalFraction_SignsWithConfiguredAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	attestor, verifier := newTestAttestor(t, "ed25519-fraction-signed")
@@ -243,6 +247,7 @@ func TestReverseJournalFraction_SignsWithConfiguredAttestor(t *testing.T) {
 // TestReverseJournalFraction_UnsignedNoAttestorInPoolMode is
 // ReverseJournal_UnsignedNoAttestorInPoolMode's fraction-form counterpart.
 func TestReverseJournalFraction_UnsignedNoAttestorInPoolMode(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewLedgerStore(pool) // no attestor
@@ -271,6 +276,7 @@ func TestReverseJournalFraction_UnsignedNoAttestorInPoolMode(t *testing.T) {
 // TestReverseJournalFraction_TxMode_NeverSignsEvenWithAttestor is
 // ReverseJournal_TxMode_NeverSignsEvenWithAttestor's fraction-form counterpart.
 func TestReverseJournalFraction_TxMode_NeverSignsEvenWithAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	attestor, _ := newTestAttestor(t, "ed25519-fraction-txmode")
@@ -342,6 +348,7 @@ func (a *blockingAttestor) Sign(ctx context.Context, digest []byte) ([]byte, str
 // lets its stale, pre-race signature reach the post path, which must reject
 // it.
 func TestReverseJournalFraction_ConcurrentPartialReversalInvalidatesPreAuthorization(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -400,6 +407,7 @@ func TestReverseJournalFraction_ConcurrentPartialReversalInvalidatesPreAuthoriza
 // doc comment for why moving the read-only render earlier does not weaken
 // the all-or-nothing write guarantee).
 func TestExecuteTemplateBatch_SignsWithConfiguredAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	attestor, verifier := newTestAttestor(t, "ed25519-batch-signed")
@@ -453,6 +461,7 @@ func TestExecuteTemplateBatch_SignsWithConfiguredAttestor(t *testing.T) {
 // TestExecuteTemplateBatch_UnsignedNoAttestorInPoolMode is
 // ExecuteTemplateBatch's no-Attestor-in-pool-mode counterpart.
 func TestExecuteTemplateBatch_UnsignedNoAttestorInPoolMode(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	ledgerStore := postgres.NewLedgerStore(pool) // no attestor
@@ -490,6 +499,7 @@ func TestExecuteTemplateBatch_UnsignedNoAttestorInPoolMode(t *testing.T) {
 // TestExecuteTemplateBatch_TxMode_NeverSignsEvenWithAttestor is
 // ExecuteTemplateBatch's tx-mode negative contrast.
 func TestExecuteTemplateBatch_TxMode_NeverSignsEvenWithAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	attestor, _ := newTestAttestor(t, "ed25519-batch-txmode")

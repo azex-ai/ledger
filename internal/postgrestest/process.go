@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,9 +36,13 @@ type session struct {
 	mu   sync.Mutex // guards conn: a pgx.Conn serves one statement at a time
 	conn *pgx.Conn
 
-	slotMu    sync.Mutex
-	slotUsers int
-	slot      int32
+	slotMu sync.Mutex
+	slots  map[string]*heldSlot // by top-level test
+}
+
+type heldSlot struct {
+	number int32
+	users  int // calls of acquireSlot whose test has not ended
 }
 
 var process session
@@ -110,76 +115,97 @@ func (s *session) unlock(namespace, key int32) error {
 	return nil
 }
 
-// Connection budget. A process needs one of defaultMaxProcesses server-wide
-// slots while any of its tests has a database, so however many packages and
-// worktrees run at once, at most that many have test pools open, each pool at
-// most maxPoolConns (a test's own role pools copy that setting). A process
-// without a slot holds only its session. LEDGER_TEST_PG_MAX_PROCS overrides
+// Connection budget. A test needs one of defaultMaxTests server-wide slots
+// while it has a database, so however many packages, worktrees and parallel
+// tests run at once, at most that many have test pools open, each pool at most
+// maxPoolConns (a test's own role pools copy that setting). A process whose
+// tests hold no slot has only its session. LEDGER_TEST_PG_MAX_TESTS overrides
 // the number of slots.
 const (
-	defaultMaxProcesses = 6
-	maxProcessesEnv     = "LEDGER_TEST_PG_MAX_PROCS"
-	slotWait            = 10 * time.Minute
-	lockPollInterval    = 50 * time.Millisecond
+	defaultMaxTests  = 6
+	maxTestsEnv      = "LEDGER_TEST_PG_MAX_TESTS"
+	slotWait         = 10 * time.Minute
+	lockPollInterval = 50 * time.Millisecond
 )
 
-func maxProcesses() (int32, error) {
-	v := os.Getenv(maxProcessesEnv)
+func maxTests() (int32, error) {
+	v := os.Getenv(maxTestsEnv)
 	if v == "" {
-		return defaultMaxProcesses, nil
+		return defaultMaxTests, nil
 	}
 	n, err := strconv.ParseInt(v, 10, 32)
 	if err != nil || n < 1 {
-		return 0, fmt.Errorf("postgrestest: %s=%q: want an integer >= 1", maxProcessesEnv, v)
+		return 0, fmt.Errorf("postgrestest: %s=%q: want an integer >= 1", maxTestsEnv, v)
 	}
 	return int32(n), nil
 }
 
-// acquireSlot makes sure this process holds a connection slot until t ends.
-// One slot covers all databases of the process, so a test that sets up
-// several can never wait for itself.
+// acquireSlot makes sure t's top-level test holds a connection slot until t
+// ends. One slot covers all databases of a test and its subtests, so a test
+// that sets up several never waits for a slot while it holds one.
 func acquireSlot(t testing.TB, s *session) {
 	t.Helper()
-	limit, err := maxProcesses()
+	limit, err := maxTests()
 	require.NoError(t, err)
-	s.slotMu.Lock()
-	defer s.slotMu.Unlock()
-	if s.slotUsers == 0 {
-		slot, err := waitForSlot(s, limit)
+	owner, _, _ := strings.Cut(t.Name(), "/")
+	for deadline := time.Now().Add(slotWait); ; time.Sleep(lockPollInterval) {
+		got, err := s.tryAcquireSlot(owner, limit)
 		require.NoError(t, err)
-		s.slot = slot
-	}
-	s.slotUsers++
-	t.Cleanup(func() {
-		s.slotMu.Lock()
-		defer s.slotMu.Unlock()
-		s.slotUsers--
-		if s.slotUsers > 0 {
-			return
+		if got {
+			break
 		}
-		if err := s.unlock(pgtestenv.ProcessSlotLockNamespace, s.slot); err != nil {
+		require.Falsef(t, time.Now().After(deadline), "postgrestest: all %d connection slots (%s) stayed busy for %s",
+			limit, maxTestsEnv, slotWait)
+	}
+	t.Cleanup(func() {
+		if err := s.releaseSlot(owner); err != nil {
 			t.Errorf("release connection slot: %v", err)
 		}
 	})
 }
 
-func waitForSlot(s *session, limit int32) (int32, error) {
-	deadline := time.Now().Add(slotWait)
-	for {
-		for slot := int32(1); slot <= limit; slot++ {
-			got, err := s.tryLock(pgtestenv.ProcessSlotLockNamespace, slot)
-			if err != nil {
-				return 0, fmt.Errorf("postgrestest: connection slot: %w", err)
-			}
-			if got {
-				return slot, nil
-			}
-		}
-		if time.Now().After(deadline) {
-			return 0, fmt.Errorf("postgrestest: all %d connection slots (%s) stayed busy for %s", limit, maxProcessesEnv, slotWait)
-		}
-		time.Sleep(lockPollInterval)
+func (s *session) tryAcquireSlot(owner string, limit int32) (bool, error) {
+	s.slotMu.Lock()
+	defer s.slotMu.Unlock()
+	if held := s.slots[owner]; held != nil {
+		held.users++
+		return true, nil
 	}
+	// Advisory locks are re-entrant within a session: the server would grant
+	// this process a slot that another of its tests holds.
+	taken := map[int32]bool{}
+	for _, held := range s.slots {
+		taken[held.number] = true
+	}
+	for number := int32(1); number <= limit; number++ {
+		if taken[number] {
+			continue
+		}
+		got, err := s.tryLock(pgtestenv.ProcessSlotLockNamespace, number)
+		if err != nil {
+			return false, fmt.Errorf("postgrestest: connection slot: %w", err)
+		}
+		if got {
+			if s.slots == nil {
+				s.slots = map[string]*heldSlot{}
+			}
+			s.slots[owner] = &heldSlot{number: number, users: 1}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *session) releaseSlot(owner string) error {
+	s.slotMu.Lock()
+	defer s.slotMu.Unlock()
+	held := s.slots[owner]
+	held.users--
+	if held.users > 0 {
+		return nil
+	}
+	delete(s.slots, owner)
+	return s.unlock(pgtestenv.ProcessSlotLockNamespace, held.number)
 }
 
 // retryTooManyConnections repeats connect while the server refuses it for

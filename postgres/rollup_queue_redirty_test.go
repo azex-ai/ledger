@@ -37,6 +37,7 @@ func seedRollupDimension(t *testing.T, pool *pgxpool.Pool, suffix string) (curre
 // worker's MarkRollupProcessed claim guard must then refuse to mark it processed
 // — so the row stays pending and the new entries are not lost.
 func TestRollupQueue_ReDirtyPreventsLostEnqueue(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)
@@ -81,6 +82,7 @@ func TestRollupQueue_ReDirtyPreventsLostEnqueue(t *testing.T) {
 // clean processing pass (no enqueue arrives during it) must mark the row
 // processed, so the queue does not churn forever.
 func TestRollupQueue_MarkProcessedSucceedsWithoutRedirty(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)
@@ -111,6 +113,7 @@ func TestRollupQueue_MarkProcessedSucceedsWithoutRedirty(t *testing.T) {
 // ReleaseRollupClaim only checked "some claim exists", letting a stale worker
 // clobber the live owner's claim (and, via release, falsely bump failed_attempts).
 func TestRollupQueue_StaleWorkerCannotMarkOrReleaseReclaimedRow(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)
@@ -166,6 +169,7 @@ func TestRollupQueue_StaleWorkerCannotMarkOrReleaseReclaimedRow(t *testing.T) {
 // read (2026-12-21 race audit F3): a writer whose base is no longer the stored
 // row is refused even when its watermark is higher. Both guards are pinned.
 func TestRollupQueue_CheckpointUpsertIsMonotonic(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)
@@ -233,6 +237,7 @@ func TestRollupQueue_CheckpointUpsertIsMonotonic(t *testing.T) {
 //     (ledger_app has no DELETE here; the owner does, and migrations 016 and
 //     022 used it. The test pool is the owner-equivalent superuser.)
 func TestBalanceCheckpointVersion_AssignedByTriggerForEveryWriter(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)

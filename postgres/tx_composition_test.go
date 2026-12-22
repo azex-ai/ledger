@@ -19,6 +19,7 @@ import (
 // bound to a caller-owned transaction is NOT visible after that transaction is
 // rolled back.
 func TestTxComposition_Rollback(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -69,6 +70,7 @@ func TestTxComposition_Rollback(t *testing.T) {
 // TestTxComposition_Commit verifies that a journal posted via a LedgerStore
 // bound to a caller-owned transaction IS visible after that transaction commits.
 func TestTxComposition_Commit(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -121,6 +123,7 @@ func TestTxComposition_Commit(t *testing.T) {
 // - A callback returning nil commits the transaction.
 // - A callback returning an error rolls the transaction back.
 func TestTxComposition_RunInTx(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -177,6 +180,7 @@ func TestTxComposition_RunInTx(t *testing.T) {
 }
 
 func TestTxComposition_RunInTx_PanicRollsBackAndPropagates(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	svc, err := ledger.New(pool)
@@ -209,6 +213,7 @@ func TestTxComposition_RunInTx_PanicRollsBackAndPropagates(t *testing.T) {
 }
 
 func TestTxComposition_RunInTx_BookingEventJournalLinkage(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

@@ -19,6 +19,7 @@ import (
 // PARTITION BY RANGE (created_at), so the partition key must be part of the
 // primary key.
 func TestJournalEntriesHasPrimaryKey(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -53,6 +54,7 @@ func TestJournalEntriesHasPrimaryKey(t *testing.T) {
 // placing it between account_holder and created_at would prevent the index
 // from satisfying the ORDER BY.
 func TestReservationsAccountCreatedIndexExists(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -71,6 +73,7 @@ func TestReservationsAccountCreatedIndexExists(t *testing.T) {
 // webhook_subscribers has delivery-status columns, all NOT NULL with
 // meaningful defaults per the project's No-NULL policy.
 func TestWebhookSubscribersHasDeliveryStatusColumns(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -112,6 +115,7 @@ func TestWebhookSubscribersHasDeliveryStatusColumns(t *testing.T) {
 // journal_entries has an index on (currency_id, effective_at) to drive
 // as-of / trial-balance queries. Pins I-14.
 func TestEffectiveAtColumnsExist(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -139,6 +143,7 @@ func TestEffectiveAtColumnsExist(t *testing.T) {
 // latest-row-wins comes from ORDER BY created_at, not from a uniqueness
 // guarantee). Pins I-15.
 func TestPeriodClosesTableExists(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

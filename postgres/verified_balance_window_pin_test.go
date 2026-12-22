@@ -45,6 +45,7 @@ func (v *pausingVerifier) Verify(ctx context.Context, digest, signature []byte, 
 // being verified; E counted it too, so min(V, E) included it and a gated
 // Reserve locked forged money.
 func TestVerifiedBalance_ForgeryInsideVerifyWindowIsNotCounted(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -87,6 +88,7 @@ func TestVerifiedBalance_ForgeryInsideVerifyWindowIsNotCounted(t *testing.T) {
 // unauthenticated), V must not, so min(V, E) = 100 and a 1000 reservation is
 // refused.
 func TestReserve_RequireVerifiedBalance_ForgeryInsideVerifyWindow(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

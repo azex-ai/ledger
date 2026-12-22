@@ -13,6 +13,7 @@ import (
 )
 
 func TestChainCursorStore_GetCursor_NotFoundWhenNeverScanned(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewChainCursorStore(pool)
@@ -22,6 +23,7 @@ func TestChainCursorStore_GetCursor_NotFoundWhenNeverScanned(t *testing.T) {
 }
 
 func TestChainCursorStore_SetCursor_UpsertAdvances(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewChainCursorStore(pool)
@@ -50,6 +52,7 @@ func TestChainCursorStore_SetCursor_UpsertAdvances(t *testing.T) {
 //
 // Deleting the WHERE clause from SetChainCursor makes this test red.
 func TestChainCursorStore_SetCursor_IsMonotonic(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewChainCursorStore(pool)

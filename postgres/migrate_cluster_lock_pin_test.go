@@ -42,6 +42,7 @@ var _ core.Logger = (*recordingLogger)(nil)
 // Migrate on the cluster indefinitely and silently. Remove the budget and
 // this test hangs until the -timeout kills the binary.
 func TestMigrate_ClusterLockHeldElsewhere_FailsWithinBudget(t *testing.T) {
+	// Not parallel: it holds or contends for the server-wide migration lock, polled every 2 s.
 	connStr := postgrestest.SetupRawDB(t)
 	ctx := context.Background()
 
@@ -83,6 +84,7 @@ func TestMigrate_ClusterLockHeldElsewhere_FailsWithinBudget(t *testing.T) {
 // is a wait, not a fast fail. Migrate must still succeed once the foreign
 // holder lets go.
 func TestMigrate_ClusterLockReleased_Succeeds(t *testing.T) {
+	// Not parallel: it holds or contends for the server-wide migration lock, polled every 2 s.
 	connStr := postgrestest.SetupRawDB(t)
 	ctx := context.Background()
 
@@ -104,6 +106,7 @@ func TestMigrate_ClusterLockReleased_Succeeds(t *testing.T) {
 // TestMigrateContext_CancelledWhileWaiting pins the ctx-aware sibling: a boot
 // sequence being torn down stops waiting instead of holding the process open.
 func TestMigrateContext_CancelledWhileWaiting(t *testing.T) {
+	// Not parallel: it holds or contends for the server-wide migration lock, polled every 2 s.
 	connStr := postgrestest.SetupRawDB(t)
 	bg := context.Background()
 

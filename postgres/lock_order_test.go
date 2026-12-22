@@ -55,6 +55,7 @@ import (
 // classification, not any caller's lock order; the callers are pinned by the
 // ExecuteTemplateBatch and PostJournal tests below.
 func TestAcquireBalanceLocks_RealDeadlock_WrapsErrTransient(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -127,6 +128,7 @@ func TestAcquireBalanceLocks_RealDeadlock_WrapsErrTransient(t *testing.T) {
 // no interleaving control to be deterministic, because a working fix
 // removes the possibility of contention entirely.
 func TestAcquireIdempotencyLock_NeverCollidesWithBalanceLock(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -281,6 +283,7 @@ func runBatchLockOrderProbe(t *testing.T, pool *pgxpool.Pool, currencyID, h1, h2
 // preacquireBatchLocks call from ExecuteTemplateBatch's pool branch. The
 // probe then loses a real 40P01.
 func TestExecuteTemplateBatch_GlobalLockOrder_PreventsCrossJournalDeadlock(t *testing.T) {
+	t.Parallel()
 	pool, curUID, currencyID := seedBatchDeadlockFixture(t, "BLO")
 	ctx := context.Background()
 	store := postgres.NewLedgerStore(pool)
@@ -303,6 +306,7 @@ func TestExecuteTemplateBatch_GlobalLockOrder_PreventsCrossJournalDeadlock(t *te
 // Falsification: delete the preacquireBatchLocks call from
 // executeTemplateBatchWithQueries.
 func TestExecuteTemplateBatch_TxMode_GlobalLockOrder_PreventsCrossJournalDeadlock(t *testing.T) {
+	t.Parallel()
 	pool, curUID, currencyID := seedBatchDeadlockFixture(t, "BLOTX")
 	ctx := context.Background()
 	svc, err := ledger.New(pool)
@@ -361,6 +365,7 @@ func TestExecuteTemplateBatch_TxMode_GlobalLockOrder_PreventsCrossJournalDeadloc
 // here (confirmed by running this exact test against that query before
 // applying the fix this test now pins).
 func TestAcquireBalanceLocks_HashCollisionCrossBatchDeadlock_Fixed(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -441,6 +446,7 @@ func TestAcquireBalanceLocks_HashCollisionCrossBatchDeadlock_Fixed(t *testing.T)
 // back after acquireBalanceLocks (or drop it and let LinkBookingJournal take
 // the row lock implicitly, as it did). The probe then loses a real 40P01.
 func TestPostJournal_EventLink_LocksBookingBeforeBalances(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

@@ -50,6 +50,7 @@ import (
 )
 
 func TestObjectOwnership_EverythingInPublicBelongsToLedgerOwner(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -114,6 +115,7 @@ func TestObjectOwnership_EverythingInPublicBelongsToLedgerOwner(t *testing.T) {
 // that leaked credential held two entry points into a far larger privilege
 // than I-35 claims for it.
 func TestObjectOwnership_SecurityDefinerFunctionsRunAsLedgerOwner(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -154,6 +156,7 @@ var registeredSchemas = map[string]string{
 }
 
 func TestObjectOwnership_NoUnregisteredSchemas(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
