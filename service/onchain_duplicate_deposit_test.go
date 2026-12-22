@@ -12,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/postgrestest"
 	"github.com/azex-ai/ledger/service"
 )
 
@@ -69,11 +71,11 @@ func insertDuplicateDepositBookings(ctx context.Context, h *onchainHarness, hold
 // realDepositHarness ingests one genuine deposit of 50 and hands back the
 // harness plus that booking -- the "anchor" N-1 needs: a real, confirmed,
 // verifiable transfer whose log the duplicates then copy.
-func realDepositHarness(t *testing.T, chainID int64, token, currency, txHash string, holder int64) (*onchainHarness, *core.Booking, string) {
+func realDepositHarness(t *testing.T, pool *pgxpool.Pool, chainID int64, token, currency, txHash string, holder int64) (*onchainHarness, *core.Booking, string) {
 	t.Helper()
 	chains := chainSetWithCeilings(chainID, token, currency, 1,
 		decimal.NewFromInt(100_000), decimal.Zero)
-	h := setupOnchain(t, chains, []string{currency})
+	h := setupOnchainOn(t, pool, chains, []string{currency})
 	ctx := context.Background()
 
 	da, err := h.svc.EnsureDepositAddress(ctx, holder)
@@ -114,7 +116,7 @@ func TestDepositIdentity_DuplicateBookingsAreRejectedAtInsert(t *testing.T) {
 		txHash  = "0xr3dup"
 		holder  = int64(9701)
 	)
-	h, anchor, _ := realDepositHarness(t, chainID, token, "USDT-dup", txHash, holder)
+	h, anchor, _ := realDepositHarness(t, postgrestest.SetupDB(t), chainID, token, "USDT-dup", txHash, holder)
 	ctx := context.Background()
 
 	// The attack exactly as reported: distinct channel names, empty
@@ -180,7 +182,8 @@ func TestDepositIdentity_DuplicateBookingsAreNotCreditedWithoutTheIndex(t *testi
 		txHash  = "0xr3dupnoidx"
 		holder  = int64(9801)
 	)
-	h, anchor, _ := realDepositHarness(t, chainID, token, "USDT-dup2", txHash, holder)
+	pool := postgrestest.SetupFreshDB(t) // drops a unique index
+	h, anchor, _ := realDepositHarness(t, pool, chainID, token, "USDT-dup2", txHash, holder)
 	ctx := context.Background()
 
 	dropDepositIdentityFence(t, h)
@@ -240,7 +243,8 @@ func TestDepositIdentity_UncorroboratedBookingReachesReviewEvenWhenTheLogIsTaken
 		txHash  = "0xr3taken"
 		holder  = int64(9901)
 	)
-	h, anchor, _ := realDepositHarness(t, chainID, token, "USDT-taken", txHash, holder)
+	pool := postgrestest.SetupFreshDB(t) // drops a unique index
+	h, anchor, _ := realDepositHarness(t, pool, chainID, token, "USDT-taken", txHash, holder)
 	ctx := context.Background()
 
 	dropDepositIdentityFence(t, h)
@@ -316,7 +320,7 @@ func TestDepositIdentity_HonestIngestIsUnaffected(t *testing.T) {
 		txHash  = "0xhonestrescan"
 		holder  = int64(9601)
 	)
-	h, anchor, address := realDepositHarness(t, chainID, token, "USDT-honest", txHash, holder)
+	h, anchor, address := realDepositHarness(t, postgrestest.SetupDB(t), chainID, token, "USDT-honest", txHash, holder)
 	ctx := context.Background()
 
 	// The same sighting again, twice: re-scanned window, redelivered webhook.
@@ -401,7 +405,7 @@ func TestDepositIdentity_ACallerSuppliedBookingCannotStealATransfer(t *testing.T
 		txHash  = "0xhttpcaller"
 		holder  = int64(9301)
 	)
-	h, anchor, _ := realDepositHarness(t, chainID, token, "USDT-http", txHash, holder)
+	h, anchor, _ := realDepositHarness(t, postgrestest.SetupDB(t), chainID, token, "USDT-http", txHash, holder)
 	ctx := context.Background()
 
 	currencies, err := h.currencies.ListCurrencies(ctx, false)

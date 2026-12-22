@@ -195,7 +195,7 @@ func TestReservationsAndBookings_RejectNaNAmounts(t *testing.T) {
 // store, the same one service.VerifyLedger's journal sampling uses -- not a
 // direct call to the converter.
 func TestJournalRead_NaNAmountIsAnErrorNotAPanic(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // drops check constraints
 	ctx := context.Background()
 	fx := seedNaNFixture(t, ctx, pool)
 

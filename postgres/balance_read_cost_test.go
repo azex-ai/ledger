@@ -279,7 +279,7 @@ func analyze(pool *pgxpool.Pool, tables ...string) error {
 // fixtures (a 10.0x ratio, i.e. purely a function of history) against a
 // five-entry delta.
 func TestBalanceRead_CostDoesNotGrowWithHistory(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 
 	sql, params := generatedQuery(t, "sqlcgen/checkpoints.sql.go", "listComputedBalancesForHolders")
 	require.ElementsMatch(t, []string{"CurrencyID", "HolderIds"}, params,
@@ -354,7 +354,7 @@ func TestBalanceRead_CostDoesNotGrowWithHistory(t *testing.T) {
 // equal `SUM(all entries)`), so it holds any rewrite of the read path to the
 // ledger's own arithmetic rather than to its predecessor's output.
 func TestBalanceRead_AgreesWithEntriesOnlyRecompute(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 	ctx := context.Background()
 	store := postgres.NewLedgerStore(pool)
 
@@ -442,7 +442,7 @@ func TestBalanceRead_AgreesWithEntriesOnlyRecompute(t *testing.T) {
 // roughly one row per journal in the table, and the ratio between the two
 // fixtures tracks the table's growth instead of staying flat.
 func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 
 	sql, params := generatedQuery(t, "sqlcgen/holder.sql.go", "listHolderTransactionRows")
 	require.ElementsMatch(t, []string{"AccountHolder", "CursorID", "PageLimit"}, params,

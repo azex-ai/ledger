@@ -83,7 +83,7 @@ func TestWebhookNonce_WorksAsLedgerApp(t *testing.T) {
 // a cache that only grows, which is why 002 exists.
 func TestWebhookNonce_SurvivesRevokedPrunePrivilege(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // revokes a grant of ledger_app
 
 	const appPassword = postgrestest.SharedRolePassword
 	err := postgrestest.SetSharedRolePassword(ctx, pool, "ledger_app")
@@ -137,7 +137,7 @@ func TestWebhookNonce_SurvivesRevokedPrunePrivilege(t *testing.T) {
 // failing again, which is the bug this branch exists to prevent.
 func TestWebhookNonce_PruneDegradationLeavesATrace(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // revokes a grant of ledger_app
 
 	const appPassword = postgrestest.SharedRolePassword
 	err := postgrestest.SetSharedRolePassword(ctx, pool, "ledger_app")

@@ -627,8 +627,8 @@ func TestPoisonedAttestationTailHasAWayBack(t *testing.T) {
 // droppable by the credential that caused it.
 func TestRebalanceDefaultPartitionIsBoundedByData(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
-	appPool := newAppPool(t, pool) //nolint:gosec
+	pool := postgrestest.SetupFreshDB(t) // adds partitions
+	appPool := newAppPool(t, pool)       //nolint:gosec
 
 	curUID := postgrestest.SeedCurrency(t, pool, "PRT", "Partition Guard")
 	curID := postgrestest.InternalID(t, pool, "currencies", curUID)

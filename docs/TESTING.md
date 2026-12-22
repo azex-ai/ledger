@@ -17,21 +17,63 @@ a full suite into a successful skip.
 
 ## Isolation on a shared server
 
-- **Databases.** Every test creates its own database
-  `ledger_test_<pid>_<n>` and drops it in `t.Cleanup`. The pid keeps names
-  unique across the package binaries of one `go test ./...` and across
-  concurrent runs from different worktrees on the same server.
-- **Migrated template.** Migrations run once per test process, not per
-  test: the first `postgrestest.SetupDB` migrates `ledger_test_<pid>_0` with
-  `postgres.Migrate`, and every `SetupDB` copies it (`CREATE DATABASE ...
-  TEMPLATE`), then re-applies the state migrations set on the database object
-  itself, which a copy does not inherit (migration 030's `REVOKE TEMPORARY`;
-  pinned by `TestTemplateCopyMatchesTheTemplate`). Per-test `Migrate` made
-  every test queue on the cluster-wide migration lock behind every other test
-  process on the server. The template lives as long as its process; the
-  cleanup below removes it, so a direct `go test` leaves one per package
-  binary until `make test-clean-db`. `SetupRawDB` still hands out an empty,
-  unmigrated database.
+- **Reused databases.** `postgrestest.SetupDB` hands a test a migrated database
+  that earlier tests may have used and that later ones will use again. Creating
+  and dropping one per test made every test force a checkpoint, which the whole
+  shared server waits for. It is named `ledger_test_pool_<fingerprint>_<random>`
+  and is used under an advisory lock held on the process's one administrative
+  connection, so no two tests share it, and a killed process frees it.
+  Before each use the fixture
+  1. ends every other session on it;
+  2. compares a signature of its structure (tables, constraints, indexes,
+     triggers and whether they are enabled, functions, grants, owners,
+     partitions, database-level and role-in-database settings) with the one
+     recorded when it was created. **A changed database is dropped, never
+     reused or repaired**;
+  3. empties the tables that were used (also one that is empty again: its file
+     size and row estimate would change query plans), puts back the rows and
+     sequence positions the migrations left, clears planner statistics, and
+     checks the result.
+
+  A database that a server restart left half dropped (`datconnlimit = -2`)
+  cannot be connected to; it is dropped and replaced at its next claim, and a
+  template in that state is rebuilt.
+
+  **Close every pool and connection a test opens.** One still connected after
+  the test would write into the next test's database, so a test that leaves any
+  fails (after a 30-second wait for the server to notice closed ones) and its
+  database is dropped. What this cannot see is a leaked pool that has no
+  connection open at that moment.
+
+  The reset runs with `session_replication_role = replica` in one transaction of
+  the fixture's own superuser connection. No product trigger or migration is
+  relaxed for it. `internal/postgrestest/pool_test.go` pollutes a database on
+  purpose and pins each of these steps.
+- **Databases of their own.** A test that leaves the structure, grants or
+  settings changed uses `SetupFreshDB` (a copy of the template, dropped
+  afterwards) and says why at the call. Forgetting to is safe, only slower: the
+  database is dropped at its next claim. `SetupRawDB` hands out an empty,
+  unmigrated database to tests of `Migrate` itself and to the README and example
+  programs, which migrate as a host would. Both are named
+  `ledger_test_<pid>_<n>`.
+- **Migrated template.** `ledger_test_tpl_<fingerprint>` is migrated once with
+  `postgres.Migrate` by whichever process needs it first, and copied by all.
+  The fingerprint covers the migrations, `postgres/migrate.go`, the connecting
+  user and the server's current month (the migrations create partitions relative
+  to `now()`), so worktrees with different migrations never share a database.
+  State that migrations set on the database object itself, which a copy does not
+  inherit, is re-applied (migration 030's `REVOKE TEMPORARY`; pinned by
+  `TestTemplateCopyMatchesTheTemplate`).
+- **Leftovers.** The first test of a process drops what killed runs left behind:
+  `ledger_test_<pid>_<n>` databases whose process no longer holds its lock and
+  that nobody is connected to, and shared databases that are unlocked and either
+  unfinished or, for another fingerprint, older than 24 hours.
+- **Connections.** At most 6 test processes server-wide have databases at a time
+  (`LEDGER_TEST_PG_MAX_PROCS`); the others wait. Each pool from the fixture has
+  at most 8 connections. A connection the server refuses for lack of slots is
+  retried for a minute.
+- **Tracing.** `LEDGER_TEST_DB_TRACE=<file>` appends a line for every database
+  created, dropped, reused or found changed (with the test that changed it).
 - **Shared roles.** The production migrations create the cluster-wide roles
   `ledger_owner` / `ledger_app` / `ledger_ro` idempotently, exactly as a
   second ledger database on a production cluster would. Ordinary tests share
@@ -74,13 +116,15 @@ a full suite into a successful skip.
   waiting, and does nothing if either is busy — some ledger test process (any
   run, any worktree, any machine on that server) is still alive, and that
   run's own cleanup finishes the job. Holding both, it drops leftover
-  `ledger_test_<pid>_<n>` databases, the suite's own test roles
+  `ledger_test_<pid>_<n>` databases, shared databases that are unfinished or
+  older than 24 hours (fresh ones are kept for the next run), the suite's own
+  test roles
   (`ledger_test_<pid>_<n>_{owner,app,ro}`, `ledger_noadmin_<n>`,
   `ledger_bootstrap_<n>`), and the shared `ledger_owner` / `ledger_app` /
   `ledger_ro` only when nothing in any database on the server depends on them
   (another project that installed the ledger into its own database keeps
   them). It touches no other names. A direct `go test` does not clean up;
-  `make test-clean-db` runs the cleanup alone.
+  `make test-clean-db` runs the cleanup alone and drops every shared database too.
 
 To check the server afterwards:
 
