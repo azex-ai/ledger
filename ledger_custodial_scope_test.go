@@ -189,7 +189,7 @@ func TestService_WithCustodialClassCodes_SurvivesRunInTx(t *testing.T) {
 		report, checkErr := tx.SolvencyChecker().SolvencyCheck(ctx, fx.currencyUID)
 		require.NoError(t, checkErr)
 		require.True(t, report.Custodial.Equal(fx.amount),
-			"the clone must keep the configured custodial scope, got %s", report.Custodial)
+			"the clone must keep the configured custodial scope %s, want custodial %s, got report %+v", fx.vaultCode, fx.amount, *report)
 		return nil
 	}))
 }
