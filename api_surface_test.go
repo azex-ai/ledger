@@ -189,16 +189,16 @@ func breakingBaselineRef(t *testing.T) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git not found: this gate diffs the exported surface against the last release and cannot answer without it (%v)", err)
 	}
-	if inRepo := exec.Command("git", "rev-parse", "--git-dir").Run(); inRepo != nil {
+	if inRepo := GitCommand("rev-parse", "--git-dir").Run(); inRepo != nil {
 		t.Fatalf("not a git repository (or git failed): this gate diffs the exported surface against the last release and cannot answer without it (%v)", inRepo)
 	}
-	if out, err := exec.Command("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*").Output(); err == nil {
+	if out, err := GitCommand("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*").Output(); err == nil {
 		if tag := strings.TrimSpace(string(out)); tag != "" {
 			return tag
 		}
 	}
 	for _, ref := range []string{"origin/main", "main"} {
-		if out, err := exec.Command("git", "merge-base", "HEAD", ref).Output(); err == nil {
+		if out, err := GitCommand("merge-base", "HEAD", ref).Output(); err == nil {
 			if base := strings.TrimSpace(string(out)); base != "" {
 				return base
 			}
@@ -223,7 +223,7 @@ func breakingBaselineRef(t *testing.T) string {
 func surfaceAtRef(t *testing.T, ref string) string {
 	t.Helper()
 	dir := t.TempDir()
-	archive := exec.Command("git", "archive", "--format=tar", ref)
+	archive := GitCommand("archive", "--format=tar", ref)
 	tarball, err := archive.Output()
 	if err != nil {
 		t.Fatalf("git archive %s: %v -- this gate renders the exported surface at the baseline and cannot answer without that tree", ref, err)

@@ -5,7 +5,9 @@
 #   HIVE_GATE_BASE=<commit>      compare the working tree with this commit (default: merge base with origin/main)
 #
 # Scope: a changed file selects the package that contains it, and every package whose code or tests
-# depend on that package. A change to go.mod, go.sum or go.work selects everything. Results may come
+# depend on that package. A change to go.mod, go.sum or go.work selects everything. Any change selects
+# the root package: its tests check the documents and the public API against the whole module, and
+# their inputs (other packages' sources, README, docs) are not in the import graph. Results may come
 # from the Go test cache, so the flags are the ones of a hand-typed `go test -race <package>` (the
 # timeout comes from GOFLAGS); `make test` is the uncached run.
 set -euo pipefail
@@ -49,6 +51,7 @@ scope() {
 		done
 		[ "$dir" = . ] || echo "$MODULE/$dir"
 	done <"$tmp/files" >"$tmp/seeds"
+	[ -s "$tmp/files" ] && echo "$MODULE" >>"$tmp/seeds"
 	awk 'NR == FNR { seed[$1]; next }
 		{ for (i = 1; i <= NF; i++) if ($i in seed) { sub(/\.test$/, "", $1); print $1; next } }' \
 		"$tmp/seeds" "$tmp/deps" | sort -u | comm -12 - "$tmp/packages" >"$2"
@@ -58,16 +61,34 @@ scope "$base" "$tmp/run"
 packages=()
 while IFS= read -r p; do packages+=("$p"); done <"$tmp/run"
 
-# Tests that read files outside their package (documents, workflows, other packages' sources) do not
-# follow the import graph. They are found here rather than listed, so a new one cannot be forgotten.
-# "<package directory> <test name>"; a helper file without tests selects its whole package.
-git ls-files -z -- '*_test.go' |
-	xargs -0 grep -lE '"\.\./|WalkDir\(|filepath\.Glob\(|os\.ReadFile\("[A-Z]' |
+# In the other packages, tests that read files outside their package (documents, workflows, other
+# packages' sources) do not follow the import graph either. They are found here rather than listed:
+# every test file that names a parent directory or walks a tree, and every test file of the same
+# directory that calls a helper declared in one of those. "<package directory> <test name>"; a file
+# without tests selects its whole package.
+git ls-files -z --cached --others --exclude-standard -- '*/*_test.go' |
+	while IFS= read -r -d '' file; do
+		# a deleted file may still be in the index
+		if [ -e "$file" ]; then echo "$file"; fi
+	done >"$tmp/testfiles"
+while IFS= read -r file; do
+	if grep -qE '"\.\.[/"]|WalkDir\(|filepath\.(Glob|Walk)\(|os\.(Getwd|DirFS)\(|runtime\.Caller\(' "$file"; then echo "$file"; fi
+done <"$tmp/testfiles" >"$tmp/reading"
+while :; do
 	while IFS= read -r file; do
-		[[ $file == */* ]] && dir=${file%/*} || dir=.
-		names=$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(.*/\1/p' "$file")
-		for name in ${names:-Test}; do echo "$dir $name"; done
-	done | sort -u >"$tmp/readers"
+		sed -nE "s#^func ([a-z][A-Za-z0-9_]*)[[(].*#${file%/*} \1#p" "$file"
+	done <"$tmp/reading" | sort -u >"$tmp/helpers"
+	while IFS= read -r file; do
+		calls=$(awk -v d="${file%/*}" '$1 == d { printf "%s%s", sep, $2; sep = "|" }' "$tmp/helpers")
+		if [ -n "$calls" ] && grep -qE "(^|[^A-Za-z0-9_.])($calls)[[(]" "$file"; then echo "$file"; fi
+	done <"$tmp/testfiles" | sort -u - "$tmp/reading" >"$tmp/more"
+	cmp -s <(sort -u "$tmp/reading") "$tmp/more" && break
+	cp "$tmp/more" "$tmp/reading"
+done
+while IFS= read -r file; do
+	names=$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(.*/\1/p' "$file")
+	for name in ${names:-Test}; do echo "${file%/*} $name"; done
+done <"$tmp/reading" | sort -u >"$tmp/readers"
 
 status=0
 echo "gate-changed: base ${base:0:12}, ${#packages[@]} package(s)" >&2
@@ -77,11 +98,20 @@ if [ ${#packages[@]} -gt 0 ]; then
 	go test -race "${packages[@]}" || status=1
 fi
 while IFS= read -r dir; do
-	[ "$dir" = . ] && p=$MODULE || p=$MODULE/$dir
+	p=$MODULE/$dir
 	grep -qxF "$p" "$tmp/run" && continue # the whole package ran above
 	run=$(awk -v d="$dir" '$1 == d { printf "%s%s", sep, ($2 == "Test" ? ".*" : $2); sep = "|" }' "$tmp/readers")
 	go test -run "^($run)\$" "$p" || status=1
 done < <(cut -d' ' -f1 "$tmp/readers" | sort -u)
+
+# Tests that ask git (last release tag, sources at a commit) get an answer the test cache cannot see.
+# They run once more with that state in the environment; gitCommand (root package) reads the variable,
+# which puts it into the cache key.
+if [ ${#packages[@]} -gt 0 ]; then
+	tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null) || tag=
+	LEDGER_TEST_GIT_STATE="$(git rev-parse HEAD) $tag $(git rev-parse -q --verify "$tag^{commit}" || true) $(git merge-base HEAD origin/main 2>/dev/null || true)" \
+		go test -race -run '^(TestAPISurface_BreakingChangesAreDocumented|TestChangelogListsBreakingGoAPIChanges)$' "$MODULE" || status=1
+fi
 
 # Same cleanup and exit rule as `make test`.
 go run ./internal/pgtestenv/pgtestclean || status=1

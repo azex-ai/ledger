@@ -46,9 +46,9 @@ Prefer the `Makefile` targets — they encode the canonical flags:
 ```bash
 make build      # go build ./...
 make test       # go test -race -timeout 15m -count=1 ./... + pgtestclean   (real PostgreSQL, no mocks, no Docker: DATABASE_URL or the shared local postgres://dev:dev@127.0.0.1:5432; an unreachable server fails the run)
-make gate-changed # the delivery check: vet + race tests of the packages this branch can affect, all modules (scripts/gate-changed.sh)
 make test-clean-db # drop leftover ledger test databases/roles on the test server (docs/TESTING.md)
 make test-short # go test -short -race -count=1 ./...
+make gate-changed # the delivery check: vet + race tests of the packages this branch can affect, all modules (scripts/gate-changed.sh)
 make test-submodules # chains/evm + anchors/r2 (separate modules — `./...` never reaches them; r2 runs against the in-process fake S3, no Docker)
 make test-e2e   # chains/evm's `//go:build e2e` tests (needs anvil on PATH)
 make vet        # go vet ./...
