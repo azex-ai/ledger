@@ -18,6 +18,9 @@ below note which artifact a change affects.
 
 ### Changed
 
+- `ListHolderTransactions` counts each page journal's holders once instead of
+  once per pair of page journals, so a page of 100 no longer runs that count
+  10,000 times. Results are unchanged.
 - The pending timeout sweeper no longer releases a deposit still inside its
   window, and it sweeps a `(holder, currency)` again after its first expiry
   (I-72). `ledger-cli reorgs resolve` requires `--state-version`, and is
