@@ -11,6 +11,7 @@ package postgrestest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -223,7 +224,18 @@ func SetupDB(t testing.TB) *pgxpool.Pool {
 		if t.Failed() {
 			logServerState(t, base)
 		}
-		if err := releasePooled(name); err != nil {
+		// The pool below is closed by now, and so must be the test's own.
+		left, err := remainingSessions(name)
+		if err == nil && left == 0 {
+			err = releasePooled(name)
+		} else {
+			if left > 0 {
+				t.Errorf("%d sessions are still connected to its database %s: close every pool and connection the test opens, "+
+					"or they go on writing while the next test uses the database", left, name)
+			}
+			err = errors.Join(err, discardPooled(name, t.Name()))
+		}
+		if err != nil {
 			t.Errorf("release test database %s: %v", name, err)
 		}
 	})

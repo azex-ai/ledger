@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/internal/pgtestenv"
@@ -312,6 +313,13 @@ func TestFailingHelper(t *testing.T) {
 	case "SetupFreshDB":
 		SetupFreshDB(t)
 		t.Error("fails on purpose")
+	case "leaked pool":
+		sessionsWait = 200 * time.Millisecond
+		pool, err := pgxpool.NewWithConfig(context.Background(), SetupDB(t).Config())
+		require.NoError(t, err)
+		var name string
+		require.NoError(t, pool.QueryRow(context.Background(), "SELECT current_database()").Scan(&name))
+		t.Logf("LEAKED %s", name)
 	default:
 		t.Fatal("unknown mode")
 	}
@@ -336,6 +344,19 @@ func TestFailedTestLogsServerState(t *testing.T) {
 			require.Contains(t, out, "server state: connections=")
 		})
 	}
+}
+
+// TestLeakedPoolFailsItsTest: a pool the test forgot to close would reconnect
+// and write into the database of whichever test claims it next.
+func TestLeakedPoolFailsItsTest(t *testing.T) {
+	out := runFailingHelper(t, "leaked pool")
+	require.Contains(t, out, "still connected to its database")
+	_, after, found := strings.Cut(out, "LEAKED ")
+	require.True(t, found, out)
+	name, _, _ := strings.Cut(after, "\n")
+	var exists bool
+	require.NoError(t, process.queryRow("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", []any{name}, &exists))
+	require.False(t, exists, "a database somebody still writes to must not be reused")
 }
 
 const killedHelperEnv = "LEDGER_TEST_KILLED_HELPER"

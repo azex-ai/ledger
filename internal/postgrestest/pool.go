@@ -154,6 +154,22 @@ func discardPooled(name, test string) error {
 	return errors.Join(err, releasePooled(name))
 }
 
+// sessionsWait is how long the sessions of a finished test get to end: the
+// server notices a closed connection a moment later, more on a busy machine.
+var sessionsWait = 30 * time.Second
+
+// remainingSessions returns how many clients are still connected to database
+// name once sessionsWait is over, or 0 as soon as there are none.
+func remainingSessions(name string) (left int, err error) {
+	for deadline := time.Now().Add(sessionsWait); ; time.Sleep(20 * time.Millisecond) {
+		err := process.queryRow("SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'",
+			[]any{name}, &left)
+		if err != nil || left == 0 || time.Now().After(deadline) {
+			return left, err
+		}
+	}
+}
+
 func noteUser(name, test string) {
 	pool.Lock()
 	defer pool.Unlock()
