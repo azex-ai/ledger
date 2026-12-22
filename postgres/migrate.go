@@ -122,8 +122,11 @@ func afterConnectNoting(run *migrateRun, extra func(context.Context, *pgx.Conn) 
 	})
 }
 
-// migrationConnConfig parses databaseURL for pgx and stamps it with
-// migrationAppName. Every connection this file opens goes through it.
+// migrationConnConfig parses databaseURL for pgx, stamps it with
+// migrationAppName and sets the session time zone to UTC, whatever the URL,
+// the role or the database says: 001_baseline writes the bounds of the first
+// month partitions as dates, which PostgreSQL reads in that time zone
+// (migration 037, I-13). Every connection this file opens goes through it.
 func migrationConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	cfg, err := pgx.ParseConfig(strings.Replace(databaseURL, "pgx5://", "postgres://", 1))
 	if err != nil {
@@ -134,6 +137,12 @@ func migrationConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
 	}
+	for name := range cfg.RuntimeParams {
+		if strings.EqualFold(name, "timezone") { // "TimeZone=..." in the URL
+			delete(cfg.RuntimeParams, name)
+		}
+	}
+	cfg.RuntimeParams["timezone"] = "UTC"
 	cfg.RuntimeParams["application_name"] = migrationAppName
 	return cfg, nil
 }

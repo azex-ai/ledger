@@ -31,6 +31,15 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ## [Unreleased]
 
+### Migration 037 (`037_partition_bounds_utc`): month partitions are UTC
+
+Nothing to change in code. A database whose `journal_entries` months were
+built in a non-UTC session time zone has them detached and re-attached with
+UTC bounds: `journal_entries` is locked (ACCESS EXCLUSIVE) while those months
+are scanned, so run it when writers can wait. A database built in UTC is not
+touched beyond two function settings. RUNBOOK §11 has the query that lists
+bounds the migration had to leave.
+
 ### Go modules and workspace
 
 Update host modules and outer workspaces to Go 1.26.12 or newer. On Go 1.27,

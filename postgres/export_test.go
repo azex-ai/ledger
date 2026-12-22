@@ -184,3 +184,10 @@ func AcquireClusterLockSharedForTest(databaseURL string) (func(), error) {
 		time.Sleep(clusterLockPollInterval)
 	}
 }
+
+// ApplyBaselineForTest runs 001_baseline alone, the way MigrateContext does.
+// The later migrations move month bounds, so only this shows what the
+// baseline itself creates.
+func ApplyBaselineForTest(databaseURL string) error {
+	return applyBaseline(databaseURL, newMigrateRun())
+}

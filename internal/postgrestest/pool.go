@@ -223,8 +223,8 @@ func (s *session) sweep(keep string) error {
 
 // fingerprint digests what decides the state of a freshly migrated database:
 // the migrations, the code that applies them, the connecting user (it owns
-// the database), and the server's current month, because the migrations
-// create journal_entries partitions relative to now().
+// the database), and the current UTC month, because the migrations create
+// journal_entries partitions relative to now(), in UTC.
 func fingerprint(base string) (string, error) {
 	h := sha256.New()
 	put := func(label string, data []byte) {
@@ -263,7 +263,7 @@ func fingerprint(base string) (string, error) {
 	put("migrate.go", code)
 
 	var env string
-	if err := process.queryRow("SELECT current_user || ' ' || to_char(now(), 'YYYY-MM TZ')", nil, &env); err != nil {
+	if err := process.queryRow("SELECT current_user || ' ' || to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM')", nil, &env); err != nil {
 		return "", fmt.Errorf("postgrestest: fingerprint: %w", err)
 	}
 	put("server", []byte(env))

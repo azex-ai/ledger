@@ -1591,6 +1591,36 @@ stranded backlog = every ledger read/write blocks until it commits. If the
 row count above is large, prefer a maintenance window: scale writers down,
 let the partition job run once, scale back up.
 
+### If the next month cannot be created
+
+Month bounds are UTC midnight (migration 037). `would overlap partition` or
+`no partition of relation "journal_entries_default" found for row` from the
+partition job means a bound that is not. 037 moves the bounds of a database
+built in another time zone, except where an entry lies between the old bound
+and UTC midnight. This lists what is left (no rows = nothing to do):
+
+```sql
+BEGIN;
+SET LOCAL TimeZone = 'UTC';
+SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) AS bounds
+FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid
+WHERE h.inhparent = 'journal_entries'::regclass
+  AND c.relname ~ '^journal_entries_y'
+  AND pg_get_expr(c.relpartbound, c.oid) !~ '-01 00:00:00\+00''\) TO \(''[0-9-]+-01 00:00:00\+00''\)$'
+ORDER BY 1;
+ROLLBACK;
+```
+
+Two neighbours that share such a bound are fine. Only the end of the *last*
+month blocks the next one. While the default partition is empty, create that
+next month once by hand, as `ledger_owner`, from the end shown to the
+following UTC month start; the worker continues from there:
+
+```sql
+CREATE TABLE journal_entries_y2031m02 PARTITION OF journal_entries
+    FOR VALUES FROM ('2031-02-01 05:00:00+00') TO ('2031-03-01 00:00:00+00');
+```
+
 ### Archiving old partitions
 
 The ledger is append-only, so old months are cold immutable data. When a
