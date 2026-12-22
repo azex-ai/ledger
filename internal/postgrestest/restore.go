@@ -71,8 +71,11 @@ func restore(base, name string) error {
 		}
 		return nil
 	})
-	if pgCode(err) == "3D000" { // dropped between listing and locking
+	switch pgCode(err) {
+	case "3D000": // dropped between listing and locking
 		return fmt.Errorf("%w: it no longer exists", errChanged)
+	case "55000": // invalid: the server went down during its DROP DATABASE
+		return fmt.Errorf("%w: %w", errChanged, err)
 	}
 	return err
 }

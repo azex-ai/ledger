@@ -331,17 +331,19 @@ func tryCopyTemplate(template string, key int32, name string) (done bool, err er
 	return err == nil, err
 }
 
-// templateReady reports whether the template is finished: its stamp is the
-// last thing written.
+// templateReady reports whether the template is finished -- its stamp is the
+// last thing written -- and valid: one whose DROP was cut short by a server
+// restart keeps its stamp but can only be dropped (datconnlimit -2).
 func templateReady(template string) (bool, error) {
 	var comment string
-	err := process.queryRow("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = $1",
-		[]any{template}, &comment)
+	var valid bool
+	err := process.queryRow("SELECT coalesce(shobj_description(oid, 'pg_database'), ''), datconnlimit <> -2 FROM pg_database WHERE datname = $1",
+		[]any{template}, &comment, &valid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	_, ok := pgtestenv.SharedDatabaseCreatedAt(comment)
-	return ok, err
+	return ok && valid, err
 }
 
 // tryBuildTemplate builds the template unless another process is on it.
@@ -358,7 +360,7 @@ func tryBuildTemplate(base, template string, key int32) (err error) {
 		return err
 	}
 	quoted := pgx.Identifier{template}.Sanitize()
-	// Unfinished and unlocked: its builder died.
+	// Unfinished or invalid, and unlocked: whoever built or dropped it died.
 	if err := process.exec("DROP DATABASE IF EXISTS " + quoted + " WITH (FORCE)"); err != nil {
 		return err
 	}

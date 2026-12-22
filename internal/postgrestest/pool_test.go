@@ -3,6 +3,7 @@ package postgrestest
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -196,6 +197,57 @@ func TestChangedDatabaseIsDroppedNotReused(t *testing.T) {
 		require.NotEqual(t, changed, name)
 		require.Equal(t, "O", enabled)
 	}
+}
+
+// markInvalid puts a database in the state PostgreSQL leaves it in when the
+// server goes down in the middle of DROP DATABASE: it can only be dropped.
+func markInvalid(t *testing.T, name string) {
+	t.Helper()
+	require.NoError(t, process.exec("UPDATE pg_database SET datconnlimit = -2 WHERE datname = $1", name))
+}
+
+// TestInvalidDatabaseIsDroppedNotReused: one invalid database must not fail
+// every test of every worktree with the same migrations.
+func TestInvalidDatabaseIsDroppedNotReused(t *testing.T) {
+	ctx := context.Background()
+	var invalid string
+	t.Run("a DROP is cut short", func(t *testing.T) {
+		require.NoError(t, SetupDB(t).QueryRow(ctx, "SELECT current_database()").Scan(&invalid))
+	})
+	baseConnection(t)
+	markInvalid(t, invalid)
+	for turn := 0; ; turn++ {
+		var exists bool
+		require.NoError(t, process.queryRow("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", []any{invalid}, &exists))
+		if !exists {
+			break
+		}
+		require.Less(t, turn, 50, "the invalid database is still there")
+		SetupDB(t)
+	}
+}
+
+func TestInvalidTemplateIsRebuilt(t *testing.T) {
+	base := baseConnection(t)
+	// A name of its own: other processes are copying the real template.
+	template := pgtestenv.TemplatePrefix + fmt.Sprintf("%016x", time.Now().UnixNano())
+	key := pgtestenv.SharedDatabaseLockKey(template)
+	require.NoError(t, tryBuildTemplate(base, template, key))
+	dropOnCleanup(t, base, template)
+	ready, err := templateReady(template)
+	require.NoError(t, err)
+	require.True(t, ready)
+
+	markInvalid(t, template)
+	name := nextDatabaseName()
+	done, err := tryCopyTemplate(template, key, name)
+	require.NoError(t, err)
+	require.False(t, done)
+	require.NoError(t, tryBuildTemplate(base, template, key))
+	done, err = tryCopyTemplate(template, key, name)
+	require.NoError(t, err)
+	require.True(t, done)
+	dropOnCleanup(t, base, name)
 }
 
 func TestDatabasesInUseAreExclusive(t *testing.T) {
