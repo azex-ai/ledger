@@ -42,6 +42,10 @@ below note which artifact a change affects.
 - Dependencies move to their current minor versions, among them pgx v5.13.0
   and `shopspring/decimal` v1.6.0. Importing this module raises both in the
   host. decimal now refuses to parse exponents beyond 10,000 by default.
+  pgx (since v5.11) reads connection strings the way libpq does, so a
+  `DATABASE_URL` with an unescaped `@` or `+`, a repeated
+  parameter, or several hosts and one port can mean something else than
+  before. Check yours against the [upgrade notes](docs/BREAKING.md).
 - Balance-locking writes require statement-level snapshots. Use
   `pgx.ReadCommitted` for these writes. See [upgrade notes](docs/BREAKING.md).
 - HTTP requests reject conflicting idempotency key aliases and out-of-range

@@ -38,6 +38,31 @@ use at least 1.27.5 and rebuild the host executable. The repository's
 `go.work` recommends Go 1.27.5. Consumers who import a module directly use
 their own toolchain settings.
 
+### PostgreSQL connection strings (pgx v5.11 and later)
+
+Importing this module raises pgx in the host from v5.10 to v5.13. Since v5.11
+pgx parses connection strings exactly as libpq does. Most are unaffected.
+Before upgrading, check every connection string the host passes to pgx
+(`DATABASE_URL`, `MIGRATE_DATABASE_URL`) for these. In a
+`postgres://` URL:
+
+- **Unescaped `@` in the user name or password.** The host now starts after the
+  first `@`, not the last, so connecting fails. Percent-encode special
+  characters in user names and passwords (`@` is `%40`, `/` is `%2F`, a space
+  is `%20`); a malformed `%` sequence is now an error.
+- **`+` in a parameter value** is a plus sign, no longer a space. Write `%20`.
+- **A parameter given twice**: the last one applies, no longer the first. This
+  raises no error, so look for a repeated `sslmode` in particular.
+- **Several hosts and one port**: `h1,h2:5433` is now `h1:5432` and `h2:5433`.
+  It used to be port 5433 for both. Give every host its port.
+- **IPv6 addresses** need brackets: `postgres://[::1]/db`.
+
+In a `host=... user=...` string, a backslash now escapes the character after
+it (write `\\` for one backslash, for example in Windows certificate paths),
+and a value containing a space must be quoted.
+
+The full list is in pgx's own changelog under 5.11.0.
+
 ### service.CheckpointReadWriter.UpsertCheckpoint
 
 The signature is now `UpsertCheckpoint(ctx, cp, expectedVersion int64)
