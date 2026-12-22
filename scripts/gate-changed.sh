@@ -92,6 +92,7 @@ done <"$tmp/reading" | sort -u >"$tmp/readers"
 
 status=0
 echo "gate-changed: base ${base:0:12}, ${#packages[@]} package(s)" >&2
+echo "gate-budget: 1800" # read by the delivery gate, whose default limit is 600 s; postgres alone may take 480 s
 if [ ${#packages[@]} -gt 0 ]; then
 	printf '  %s\n' "${packages[@]}" >&2
 	go vet "${packages[@]}"
