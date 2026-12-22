@@ -18,10 +18,12 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // DefaultDatabaseURL is the server the integration suite uses when
@@ -95,28 +97,18 @@ const SharedRolePasswordLockKey int64 = 2573143717
 // (ProcessLockNamespace, pid) that every ledger test process holds
 // EXCLUSIVELY (on the cluster's `postgres` database) for as long as it runs
 // (HoldProcessLock). Holding it marks the process's own databases
-// ledger_test_<pid>_* as alive; a lock nobody holds means the process that
-// created ledger_test_<pid>_0 has exited, so ReclaimOrphanTemplates may drop
-// it. Two-key locks live in a different key space from the bigint locks
+// ledger_test_<pid>_<n> as alive; a lock nobody holds means the process that
+// created them has exited, so ReclaimOrphanDatabases may drop them. Two-key locks live in a different key space from the bigint locks
 // above, so this cannot collide with them. Arbitrary fixed value.
 const ProcessLockNamespace int32 = 25731437
-
-// TemplateDatabaseName is the migrated template database of test process
-// pid (n = 0, which DatabaseName's per-process counter never issues).
-func TemplateDatabaseName(pid int) string {
-	return DatabaseName(pid, 0)
-}
-
-// templateDatabaseName matches TemplateDatabaseName's output only.
-var templateDatabaseName = regexp.MustCompile(`^ledger_test_([0-9]+)_0$`)
 
 // HoldProcessLock takes (ProcessLockNamespace, pid) exclusively on conn, a
 // connection to the cluster's `postgres` database that the caller keeps open
 // for the rest of the process. It polls (try + wait) because a concurrent
-// ReclaimOrphanTemplates holds the lock for a moment while it checks pid; it
+// ReclaimOrphanDatabases holds the lock for a moment while it checks pid; it
 // fails when ctx ends first, which means another LIVE test process on this
 // server has the same pid (another machine or container pointed at it) --
-// the template name would be shared, so the run must not continue.
+// their database names would be shared, so the run must not continue.
 func HoldProcessLock(ctx context.Context, conn *pgx.Conn, pid int) error {
 	for {
 		var got bool
@@ -135,53 +127,63 @@ func HoldProcessLock(ctx context.Context, conn *pgx.Conn, pid int) error {
 	}
 }
 
-// ReclaimOrphanTemplates drops the template databases (ledger_test_<pid>_0)
-// of test processes that have exited: those whose process lock it can take.
-// It never touches ownPID's template, nor any other name. Only templates are
-// reclaimed here: per-test databases are dropped by their own t.Cleanup, and
-// a ledger test process from before process locks existed holds none, so
-// reclaiming its per-test databases by this rule would drop live ones (it
-// never creates a template, so its databases never match).
-func ReclaimOrphanTemplates(ctx context.Context, base string, ownPID int) error {
-	maint, err := MaintenanceURL(base)
+// ReclaimOrphanDatabases drops the per-process databases
+// (ledger_test_<pid>_<n>) and private roles (ledger_test_<pid>_<n>_*) of test
+// processes that were killed before their cleanup ran: those whose process
+// lock it can take. It never touches ownPID's, nor any other name. The DROP
+// has no FORCE, so a database somebody is still connected to is refused and
+// left for a later run. conn must be connected to the cluster's `postgres`
+// database.
+func ReclaimOrphanDatabases(ctx context.Context, conn *pgx.Conn, ownPID int) (dropped []string, err error) {
+	dbs, err := names(ctx, conn, `SELECT datname FROM pg_database WHERE datname LIKE 'ledger\_test\_%' ORDER BY 1`)
 	if err != nil {
-		return err
-	}
-	conn, err := pgx.Connect(ctx, maint)
-	if err != nil {
-		return fmt.Errorf("pgtestenv: connect for template reclaim: %w", err)
-	}
-	defer conn.Close(context.WithoutCancel(ctx))
-
-	dbs, err := names(ctx, conn, `SELECT datname FROM pg_database WHERE datname LIKE 'ledger\_test\_%\_0' ORDER BY 1`)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, db := range dbs {
-		m := templateDatabaseName.FindStringSubmatch(db)
+		m := testDatabaseName.FindStringSubmatch(db)
 		if m == nil {
 			continue
 		}
-		var pid int64
-		if _, err := fmt.Sscan(m[1], &pid); err != nil || pid == int64(ownPID) || pid > int64(^uint32(0)>>1) {
+		pid, err := strconv.ParseInt(m[1], 10, 32)
+		if err != nil || pid == int64(ownPID) {
 			continue
 		}
-		var got bool
-		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1::int4, $2::int4)", ProcessLockNamespace, int32(pid)).Scan(&got); err != nil {
-			return fmt.Errorf("pgtestenv: try process lock %d: %w", pid, err)
+		did, err := reclaimOrphan(ctx, conn, db, int32(pid))
+		if err != nil {
+			return dropped, fmt.Errorf("pgtestenv: reclaim orphan %s: %w", db, err)
 		}
-		if !got {
-			continue // its process is alive
-		}
-		_, dropErr := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{db}.Sanitize()+" WITH (FORCE)")
-		if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock($1::int4, $2::int4)", ProcessLockNamespace, int32(pid)); err != nil {
-			return fmt.Errorf("pgtestenv: release process lock %d: %w", pid, err)
-		}
-		if dropErr != nil {
-			return fmt.Errorf("pgtestenv: drop orphan template %s: %w", db, dropErr)
+		if did {
+			dropped = append(dropped, db)
 		}
 	}
-	return nil
+	return dropped, nil
+}
+
+func reclaimOrphan(ctx context.Context, conn *pgx.Conn, db string, pid int32) (dropped bool, err error) {
+	var got bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1::int4, $2::int4)", ProcessLockNamespace, pid).Scan(&got); err != nil {
+		return false, err
+	}
+	if !got {
+		return false, nil // its process is alive
+	}
+	defer func() {
+		_, unlockErr := conn.Exec(ctx, "SELECT pg_advisory_unlock($1::int4, $2::int4)", ProcessLockNamespace, pid)
+		err = errors.Join(err, unlockErr)
+	}()
+	_, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{db}.Sanitize())
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55006" { // object_in_use
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, suffix := range []string{"_owner", "_app", "_ro"} {
+		if _, err := conn.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{db + suffix}.Sanitize()); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 // DefaultRoleNames are the cluster-wide roles the production migrations
@@ -192,7 +194,7 @@ var DefaultRoleNames = []string{"ledger_owner", "ledger_app", "ledger_ro"}
 // testDatabaseName matches only the names DatabaseName generates:
 // ledger_test_<pid>_<counter>. A wt-assigned `ledger_test_<hex>` name or any
 // other project's database never matches.
-var testDatabaseName = regexp.MustCompile(`^ledger_test_[0-9]+_[0-9]+$`)
+var testDatabaseName = regexp.MustCompile(`^ledger_test_([0-9]+)_[0-9]+$`)
 
 // testRoleName matches only roles the test suite itself creates: the private
 // roundtrip roles ledger_test_<pid>_<n>_{owner,app,ro}, and the throwaway
@@ -274,13 +276,17 @@ func HoldRunLock(ctx context.Context, base string) (*pgx.Conn, error) {
 //     (ledger_test_<pid>_<n>_{owner,app,ro}, ledger_noadmin_<n>,
 //     ledger_bootstrap_<n>) -- normally none, since every test drops its own;
 //     these are leftovers of a killed run;
+//   - templates and reusable databases (pool.go) that are unfinished or older
+//     than SharedDatabaseMaxAge -- or, with all set, every one of them. The
+//     rest is kept for the next run: recreating them each time is what made
+//     every run force checkpoints on the shared server;
 //   - the shared roles ledger_owner / ledger_app / ledger_ro, but only when
 //     no database on the cluster depends on them (DROP ROLE refuses on any
 //     pg_shdepend entry, in any database), so another project that installed
 //     the ledger into its own database keeps them.
 //
 // No other name is ever touched.
-func Clean(ctx context.Context, base string, log io.Writer) error {
+func Clean(ctx context.Context, base string, all bool, log io.Writer) error {
 	maint, err := MaintenanceURL(base)
 	if err != nil {
 		return err
@@ -335,6 +341,18 @@ func Clean(ctx context.Context, base string, log io.Writer) error {
 			continue
 		}
 		logf("pgtestclean: dropped leftover database %s\n", db)
+	}
+
+	maxAge := SharedDatabaseMaxAge
+	if all {
+		maxAge = 0
+	}
+	stale, err := DropStaleSharedDatabases(ctx, conn, "", maxAge)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, db := range stale {
+		logf("pgtestclean: dropped shared database %s\n", db)
 	}
 
 	roles, err := names(ctx, conn, `SELECT rolname FROM pg_roles WHERE rolname LIKE 'ledger\_%' ORDER BY 1`)

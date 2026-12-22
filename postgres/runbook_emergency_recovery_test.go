@@ -30,8 +30,8 @@ import (
 
 func TestRunbookEmergencyRecovery_NaiveGrantReopensIDColumn(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
-	appPool := newAppPool(t, pool) //nolint:gosec // test-only credential
+	pool := postgrestest.SetupFreshDB(t) // changes the grants of ledger_app
+	appPool := newAppPool(t, pool)       //nolint:gosec // test-only credential
 
 	curID := postgrestest.SeedCurrency(t, pool, "USDT-RBN", "Tether USD Runbook Naive")
 	jtID := postgrestest.SeedJournalType(t, pool, "transfer_rbn", "Transfer Runbook Naive")

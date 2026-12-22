@@ -1,9 +1,12 @@
 // Package postgrestest hosts the PostgreSQL fixture used by the ledger's
 // integration tests. Every test process connects to ONE server -- DATABASE_URL,
 // or by default the shared local instance pgtestenv.DefaultDatabaseURL -- and
-// every test gets a fresh database there, dropped on cleanup. No container,
-// no second cluster: isolation is by database name (and, for the destructive
-// migration roundtrip, by role name -- see roles.go). See docs/TESTING.md.
+// every test gets a database of its own there: normally one reused from
+// earlier tests and restored to its freshly migrated state (SetupDB, pool.go),
+// or one created for it and dropped afterwards (SetupFreshDB, SetupRawDB,
+// SetupRoleIsolatedRawDB). No container, no second cluster: isolation is by
+// database name (and, for the destructive migration roundtrip, by role name
+// -- see roles.go). See docs/TESTING.md.
 package postgrestest
 
 import (
@@ -12,8 +15,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/internal/pgtestenv"
-	ledgerpg "github.com/azex-ai/ledger/postgres"
 )
 
 var databaseCounter atomic.Int64
@@ -65,6 +65,8 @@ func SetSharedRolePassword(ctx context.Context, pool *pgxpool.Pool, role string)
 	})
 }
 
+// baseConnection returns the test server's URL once this process holds its
+// session there (process.go) and a slot for t (acquireSlot).
 func baseConnection(t testing.TB) string {
 	t.Helper()
 	if testing.Short() {
@@ -73,50 +75,20 @@ func baseConnection(t testing.TB) string {
 	// F-9 (2026-09-03 independent review): an unreachable database must FAIL
 	// the test, never skip it -- a suite that did not execute is not a suite
 	// that passed. The only explicit way to run without a database is -short
-	// (above). Reachability is checked by createNamedDatabase's Ping, which
-	// fails the test through require.NoErrorf.
+	// (above).
 	base := pgtestenv.BaseURL()
-	runLock.once.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		// The connection is deliberately never closed: the shared run lock
-		// must outlive every test in this process, and the server releases it
-		// when the process exits. See pgtestenv.RunLockKey.
-		runLock.conn, runLock.err = pgtestenv.HoldRunLock(ctx, base)
-		if runLock.err != nil {
-			return
-		}
-		// Held on the same never-closed connection, so it is released exactly
-		// when this process exits: while it is held, this process's template
-		// is not an orphan (pgtestenv.ReclaimOrphanTemplates).
-		lockCtx, lockCancel := context.WithTimeout(ctx, 10*time.Second)
-		defer lockCancel()
-		runLock.err = pgtestenv.HoldProcessLock(lockCtx, runLock.conn, os.Getpid())
-	})
-	require.NoErrorf(t, runLock.err,
+	admin, err := processSession(base)
+	require.NoErrorf(t, err,
 		"cannot reach the test PostgreSQL server (or take its test-run lock), so this integration test cannot run. "+
 			"This is a failure, not a skip: start the shared local instance (docs/TESTING.md), point DATABASE_URL at a "+
 			"test server, or run `make test-short` to skip every integration test explicitly")
+	ctx := context.Background()
+	require.NoErrorf(t, admin.Ping(ctx),
+		"this test process lost its session on the test PostgreSQL server (server restarted?). The session holds the "+
+			"locks that keep other processes off this process's databases, so nothing more can run safely here: "+
+			"rerun the package")
+	acquireSlot(t, admin)
 	return base
-}
-
-// runLock is this process's shared hold on pgtestenv.RunLockKey, taken before
-// its first database is created; while any test process holds it,
-// pgtestclean removes nothing.
-var runLock struct {
-	once sync.Once
-	conn *pgx.Conn
-	err  error
-}
-
-func isolatedConnection(t testing.TB) string {
-	t.Helper()
-	return createDatabase(t, baseConnection(t))
-}
-
-func createDatabase(t testing.TB, base string) string {
-	t.Helper()
-	return createNamedDatabase(t, base, nextDatabaseName())
 }
 
 // nextDatabaseName is unique across every process sharing the server: the
@@ -127,53 +99,27 @@ func nextDatabaseName() string {
 	return pgtestenv.DatabaseName(os.Getpid(), databaseCounter.Add(1))
 }
 
+// createNamedDatabase creates the empty database name and drops it when t
+// finishes.
 func createNamedDatabase(t testing.TB, base, name string) string {
 	t.Helper()
-	return createDatabaseFrom(t, base, name, "")
+	require.NoError(t, process.exec("CREATE DATABASE "+pgx.Identifier{name}.Sanitize()))
+	trace("create", name, t.Name())
+	dropOnCleanup(t, base, name)
+	return databaseURL(t, base, name)
 }
 
-// createDatabaseFrom creates database name -- a copy of template when
-// template is non-empty -- and drops it when t finishes.
-func createDatabaseFrom(t testing.TB, base, name, template string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	admin, err := pgxpool.New(ctx, base)
-	require.NoError(t, err)
-	defer admin.Close()
-	require.NoErrorf(t, admin.Ping(ctx),
-		"cannot reach the test PostgreSQL server, so this integration test cannot run. This is a failure, not a skip: "+
-			"start the shared local instance (docs/TESTING.md), point DATABASE_URL at a test server, or run "+
-			"`make test-short` to skip every integration test explicitly")
-	stmt := "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
-	if template != "" {
-		stmt += " TEMPLATE " + pgx.Identifier{template}.Sanitize()
-	}
-	_, err = admin.Exec(ctx, stmt)
-	require.NoError(t, err)
-
-	connStr := databaseURL(t, base, name)
+func dropOnCleanup(t testing.TB, base, name string) {
 	t.Cleanup(func() {
 		if t.Failed() {
 			logServerState(t, base)
 		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		admin, err := pgxpool.New(cleanupCtx, base)
-		if err != nil {
-			t.Errorf("connect for database cleanup: %v", err)
-			return
-		}
-		defer admin.Close()
-		if _, err := admin.Exec(cleanupCtx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
+		trace("drop", name, t.Name())
+		if err := process.exec("DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize() + " WITH (FORCE)"); err != nil {
 			t.Errorf("drop test database %s: %v", name, err)
 			logServerState(t, base)
 		}
 	})
-	if template != "" {
-		require.NoError(t, applyDatabaseLevelMigrationState(ctx, admin, name))
-	}
-	return connStr
 }
 
 // logServerState logs what the shared server was doing when a test failed:
@@ -233,67 +179,6 @@ func databaseURL(t testing.TB, base, name string) string {
 	return u.String()
 }
 
-// migrated is this process's migrated template database, created by the
-// first SetupDB and reused by every later one. It lives as long as the
-// process: no single test owns it, so no t.Cleanup can drop it. Its name,
-// ledger_test_<pid>_0, is in the cleanup's namespace (n = 0 is never issued
-// by nextDatabaseName), so `make test` / `make test-clean-db` removes it
-// once no ledger test process is running, and the next test process to
-// create its own template drops it once this process has exited
-// (pgtestenv.ReclaimOrphanTemplates).
-var migrated struct {
-	once sync.Once
-	name string
-	err  error
-}
-
-func migratedTemplate(t testing.TB, base string) string {
-	t.Helper()
-	migrated.once.Do(func() {
-		migrated.name, migrated.err = createMigratedTemplate(base)
-	})
-	require.NoError(t, migrated.err, "create this test process's migrated template database (the first SetupDB "+
-		"in this process failed to; every later SetupDB in the process reports that same, cached error)")
-	return migrated.name
-}
-
-func createMigratedTemplate(base string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	pid := os.Getpid()
-	name := pgtestenv.TemplateDatabaseName(pid)
-	// Templates of exited processes (a direct `go test` leaves one per package
-	// binary) are reclaimed here, by the next process to start, since the
-	// run-lock-gated cleanup rarely gets a quiet server.
-	if err := pgtestenv.ReclaimOrphanTemplates(ctx, base, pid); err != nil {
-		return "", fmt.Errorf("postgrestest: template: %w", err)
-	}
-	admin, err := pgxpool.New(ctx, base)
-	if err != nil {
-		return "", fmt.Errorf("postgrestest: template: connect: %w", err)
-	}
-	defer admin.Close()
-	// This process holds (ProcessLockNamespace, pid) exclusively (taken in
-	// baseConnection before any SetupDB gets here), so a database with this
-	// name can only be a leftover of an exited process that had this pid.
-	if _, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
-		return "", fmt.Errorf("postgrestest: template: drop leftover %s: %w", name, err)
-	}
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
-		return "", fmt.Errorf("postgrestest: template: create %s: %w", name, err)
-	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", errors.New("postgrestest: template: parse database url: malformed")
-	}
-	u.Path = "/" + name
-	// Migrate expects a pgx5:// URL for the pgx/v5 driver.
-	if err := ledgerpg.Migrate(strings.Replace(u.String(), "postgres://", "pgx5://", 1)); err != nil {
-		return "", fmt.Errorf("postgrestest: template: migrate %s: %w", name, err)
-	}
-	return name, nil
-}
-
 // applyDatabaseLevelMigrationState re-applies, on a copy of the template,
 // what the migrations set on the DATABASE object itself. CREATE DATABASE
 // ... TEMPLATE copies everything inside the database but not the database's
@@ -302,8 +187,8 @@ func createMigratedTemplate(base string) (string, error) {
 // PUBLIC. TestTemplateCopyMatchesTheTemplate pins that a copy ends up with
 // the template's ACL and settings, so a future migration adding
 // database-level state fails there instead of passing on a weaker copy.
-func applyDatabaseLevelMigrationState(ctx context.Context, admin *pgxpool.Pool, name string) error {
-	if _, err := admin.Exec(ctx, "REVOKE TEMPORARY ON DATABASE "+pgx.Identifier{name}.Sanitize()+" FROM PUBLIC"); err != nil {
+func applyDatabaseLevelMigrationState(name string) error {
+	if err := process.exec("REVOKE TEMPORARY ON DATABASE " + pgx.Identifier{name}.Sanitize() + " FROM PUBLIC"); err != nil {
 		return fmt.Errorf("postgrestest: revoke TEMPORARY on %s: %w", name, err)
 	}
 	return nil
@@ -315,33 +200,74 @@ func applyDatabaseLevelMigrationState(ctx context.Context, admin *pgxpool.Pool, 
 // unreachable server fails the test; only explicit -short skips it.
 func SetupRawDB(t testing.TB) string {
 	t.Helper()
-	return isolatedConnection(t)
+	return createNamedDatabase(t, baseConnection(t), nextDatabaseName())
 }
 
-// SetupDB creates a fresh, fully migrated database on the test server and
-// returns a *pgxpool.Pool. An unreachable server fails the test. Only
-// explicit -short skips integration tests.
+// SetupDB hands t a fully migrated database, in the state a just-migrated one
+// is in, and returns a *pgxpool.Pool on it. An unreachable server fails the
+// test. Only explicit -short skips integration tests.
 //
-// The database is a copy of this process's migrated template (see
-// migrated): ledger migrations run once per test process, through
-// the same postgres.Migrate a host calls, and every SetupDB after that is a
-// CREATE DATABASE ... TEMPLATE. Running Migrate per test made every test
-// queue on the cluster-wide migration lock (postgres.clusterMigrationLockKey)
-// behind every other test process on the server.
+// The database is claimed from a pool shared by every test process on the
+// server and given back when t finishes, not dropped: every DROP DATABASE
+// forces a checkpoint the whole server waits for. pool.go describes how it is
+// restored. A test that leaves the schema, triggers, functions, grants or
+// database settings changed still cannot affect a later one (the database is
+// dropped instead of reused), but it should use SetupFreshDB and say why.
 //
 // Accepts testing.TB so it can be reused from benchmarks as well as tests.
 func SetupDB(t testing.TB) *pgxpool.Pool {
 	t.Helper()
-	ctx := context.Background()
 	base := baseConnection(t)
-	template := migratedTemplate(t, base)
-	connStr := createDatabaseFrom(t, base, nextDatabaseName(), template)
+	name, err := claimPooled(base, t.Name())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if t.Failed() {
+			logServerState(t, base)
+		}
+		// The pool below is closed by now, and so must be the test's own.
+		left, err := remainingSessions(name)
+		if err == nil && left == 0 {
+			err = releasePooled(name)
+		} else {
+			if left > 0 {
+				t.Errorf("%d sessions are still connected to its database %s: close every pool and connection the test opens, "+
+					"or they go on writing while the next test uses the database", left, name)
+			}
+			err = errors.Join(err, discardPooled(name, t.Name()))
+		}
+		if err != nil {
+			t.Errorf("release test database %s: %v", name, err)
+		}
+	})
+	return openPool(t, databaseURL(t, base, name))
+}
 
-	pool, err := pgxpool.New(ctx, connStr)
+// SetupFreshDB is SetupDB on a database copied from the migrated template for
+// this test alone and dropped afterwards: for tests that leave the database's
+// structure, grants or settings different from what the migrations produce.
+func SetupFreshDB(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+	base := baseConnection(t)
+	name := nextDatabaseName()
+	require.NoError(t, copyTemplate(base, name, t.Name()))
+	dropOnCleanup(t, base, name)
+	return openPool(t, databaseURL(t, base, name))
+}
+
+// maxPoolConns bounds the pool a test gets. pgx's default is the CPU count,
+// so the load on the shared server would otherwise depend on the machine.
+const maxPoolConns = 8
+
+func openPool(t testing.TB, connStr string) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(connStr)
+	require.NoError(t, err)
+	cfg.MaxConns = maxPoolConns
+	ctx := context.Background()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-
-	require.NoError(t, pool.Ping(ctx))
+	require.NoError(t, retryTooManyConnections(func() error { return pool.Ping(ctx) }))
 	return pool
 }
 

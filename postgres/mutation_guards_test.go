@@ -278,7 +278,7 @@ func TestJournalsGuard_EventIDSetOnce(t *testing.T) {
 // about yet must still be protected by default -- fail-closed by
 // construction, not by someone remembering to add it to a list.
 func TestJournalsGuard_FutureColumnsProtectedByDefault(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds a column
 	ctx := context.Background()
 
 	_, err := pool.Exec(ctx, "ALTER TABLE journals ADD COLUMN zz_guard_probe TEXT NOT NULL DEFAULT ''")

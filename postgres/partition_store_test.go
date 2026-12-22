@@ -40,7 +40,7 @@ func TestPartitions_MigrationCreatesHorizon(t *testing.T) {
 // EnsureMonthlyPartitions is idempotent and extends the horizon; entries
 // posted inside the horizon land in monthly partitions, not the default.
 func TestPartitions_EnsureMonthlyPartitions(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds partitions
 	ctx := context.Background()
 	store := postgres.NewPartitionStore(pool)
 
@@ -77,7 +77,7 @@ func TestPartitions_EnsureMonthlyPartitions(t *testing.T) {
 // Rows stranded in the default partition (horizon lapsed) are rebalanced
 // into monthly partitions by EnsureMonthlyPartitions' fallback path.
 func TestPartitions_RebalanceStrandedDefaultRows(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds partitions
 	ctx := context.Background()
 	store := postgres.NewPartitionStore(pool)
 
@@ -157,7 +157,7 @@ func TestPartitions_RebalanceStrandedDefaultRows(t *testing.T) {
 // directly on its self-heal path; this test exercises the same call one
 // layer down, against the real store.
 func TestPartitions_RebalanceDefault_DirectCall(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // adds partitions
 	ctx := context.Background()
 	store := postgres.NewPartitionStore(pool)
 

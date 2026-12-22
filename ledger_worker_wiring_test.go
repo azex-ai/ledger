@@ -230,7 +230,7 @@ func TestServiceWorker_WiresTheAdvisoryLockPool(t *testing.T) {
 // pg_class that the partition for that month now exists.
 func TestServiceWorker_ExtendsThePartitionHorizon(t *testing.T) {
 	ctx := context.Background()
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // drops and adds partitions
 
 	const monthsAhead = 14 // migration's horizon is far shorter
 	target := time.Now().UTC().AddDate(0, monthsAhead, 0)
