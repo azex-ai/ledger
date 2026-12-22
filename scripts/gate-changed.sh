@@ -8,8 +8,8 @@
 # depend on that package. A change to go.mod, go.sum or go.work selects everything. Any change selects
 # the root package: its tests check the documents and the public API against the whole module, and
 # their inputs (other packages' sources, README, docs) are not in the import graph. Results may come
-# from the Go test cache, so the flags are the ones of a hand-typed `go test -race <package>` (the
-# timeout comes from GOFLAGS); `make test` is the uncached run.
+# from the Go test cache, so a rerun of unchanged code is cheap; `make test` is the uncached run. The
+# timeout is `make test`'s: package postgres takes 7-8 minutes with -race on a busy machine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -95,13 +95,13 @@ echo "gate-changed: base ${base:0:12}, ${#packages[@]} package(s)" >&2
 if [ ${#packages[@]} -gt 0 ]; then
 	printf '  %s\n' "${packages[@]}" >&2
 	go vet "${packages[@]}"
-	go test -race "${packages[@]}" || status=1
+	go test -race -timeout=15m "${packages[@]}" || status=1
 fi
 while IFS= read -r dir; do
 	p=$MODULE/$dir
 	grep -qxF "$p" "$tmp/run" && continue # the whole package ran above
 	run=$(awk -v d="$dir" '$1 == d { printf "%s%s", sep, ($2 == "Test" ? ".*" : $2); sep = "|" }' "$tmp/readers")
-	go test -run "^($run)\$" "$p" || status=1
+	go test -timeout=15m -run "^($run)\$" "$p" || status=1
 done < <(cut -d' ' -f1 "$tmp/readers" | sort -u)
 
 # Tests that ask git (last release tag, sources at a commit) get an answer the test cache cannot see.
@@ -110,7 +110,7 @@ done < <(cut -d' ' -f1 "$tmp/readers" | sort -u)
 if [ ${#packages[@]} -gt 0 ]; then
 	tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null) || tag=
 	LEDGER_TEST_GIT_STATE="$(git rev-parse HEAD) $tag $(git rev-parse -q --verify "$tag^{commit}" || true) $(git merge-base HEAD origin/main 2>/dev/null || true)" \
-		go test -race -run '^(TestAPISurface_BreakingChangesAreDocumented|TestChangelogListsBreakingGoAPIChanges)$' "$MODULE" || status=1
+		go test -race -timeout=15m -run '^(TestAPISurface_BreakingChangesAreDocumented|TestChangelogListsBreakingGoAPIChanges)$' "$MODULE" || status=1
 fi
 
 # Same cleanup and exit rule as `make test`.
