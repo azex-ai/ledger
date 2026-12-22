@@ -2,16 +2,13 @@ package postgrestest
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"regexp"
 	"testing"
-	"time"
 
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	ledgerpg "github.com/azex-ai/ledger/postgres"
 )
@@ -125,16 +122,8 @@ func SetupRoleIsolatedRawDB(t testing.TB) RoleIsolatedDB {
 	// Registered before the database exists so that, cleanups being LIFO, it
 	// runs after the database (which holds the roles' dependencies) is gone.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		admin, err := pgxpool.New(ctx, base)
-		if err != nil {
-			t.Errorf("connect for role cleanup: %v", err)
-			return
-		}
-		defer admin.Close()
 		for _, role := range []string{roles.Owner, roles.App, roles.RO} {
-			if _, err := admin.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize()); err != nil {
+			if err := process.exec("DROP ROLE IF EXISTS " + pgx.Identifier{role}.Sanitize()); err != nil {
 				t.Errorf("drop test role %s: %v", role, err)
 			}
 		}

@@ -25,7 +25,7 @@ import (
 // The re-up half is the part a rollback actually needs: rolling back is
 // only useful if the next deploy can re-apply.
 func TestMigration018_DownAndReUpRoundTrip(t *testing.T) {
-	pool := postgrestest.SetupDB(t)
+	pool := postgrestest.SetupFreshDB(t) // runs a migration down and up again
 	ctx := context.Background()
 
 	const base = "sql/migrations/018_reject_nan_amounts_and_record_anchor_observations"

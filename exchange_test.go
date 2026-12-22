@@ -30,7 +30,12 @@ type exchangeFixture struct {
 
 func seedExchangeFixture(t *testing.T, ctx context.Context) exchangeFixture {
 	t.Helper()
-	pool := postgrestest.SetupDB(t)
+	return seedExchangeFixtureOn(t, ctx, postgrestest.SetupDB(t))
+}
+
+// seedExchangeFixtureOn is seedExchangeFixture on a database the caller chose.
+func seedExchangeFixtureOn(t *testing.T, ctx context.Context, pool *pgxpool.Pool) exchangeFixture {
+	t.Helper()
 	svc, err := ledger.New(pool)
 	require.NoError(t, err)
 	require.NoError(t, svc.InstallExtendedPresets(ctx))
@@ -243,7 +248,7 @@ func TestExchange_RefusesBeforeWritingAnything(t *testing.T) {
 
 func TestExchange_JoinsTheCallersTransaction(t *testing.T) {
 	ctx := context.Background()
-	f := seedExchangeFixture(t, ctx)
+	f := seedExchangeFixtureOn(t, ctx, postgrestest.SetupFreshDB(t)) // creates a table
 	_, err := f.pool.Exec(ctx, "CREATE TABLE host_deposits (uid text PRIMARY KEY, purchase_journal_uid text NOT NULL DEFAULT '')")
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, "INSERT INTO host_deposits (uid) VALUES ($1)", f.depositUID)

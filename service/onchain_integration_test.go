@@ -614,7 +614,12 @@ func (m *recordingOnchainMetrics) tickCounts() (completed, failed map[string]int
 // Postgres database, seeding one currency per code in currencyCodes.
 func setupOnchain(t *testing.T, chains core.ChainSet, currencyCodes []string, opts ...service.OnchainOption) *onchainHarness {
 	t.Helper()
-	pool := postgrestest.SetupDB(t)
+	return setupOnchainOn(t, postgrestest.SetupDB(t), chains, currencyCodes, opts...)
+}
+
+// setupOnchainOn is setupOnchain on a database the caller chose.
+func setupOnchainOn(t *testing.T, pool *pgxpool.Pool, chains core.ChainSet, currencyCodes []string, opts ...service.OnchainOption) *onchainHarness {
+	t.Helper()
 	ctx := context.Background()
 
 	classStore := postgres.NewClassificationStore(pool)

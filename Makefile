@@ -19,27 +19,27 @@ test-consumer:
 # PostgreSQL: one server, no Docker. The integration tests connect to
 # DATABASE_URL, or by default to the shared local instance
 # postgres://dev:dev@127.0.0.1:5432/postgres (internal/pgtestenv), and isolate
-# by database name -- every test gets its own copy of its process's migrated
-# template database and drops it; the templates go at cleanup -- and, for the
-# destructive full-migration roundtrip, by role name (docs/TESTING.md). An
+# by database name -- every test has a database to itself, reused from earlier
+# tests after being restored -- and, for the destructive full-migration
+# roundtrip, by role name (docs/TESTING.md). An
 # unreachable server FAILS the run (F-9, 2026-09-03 independent review: a
 # suite that did not execute is not a suite that passed); `make test-short` is
 # the explicit way to run without one.
 # pgtestclean runs afterwards, whatever go test returned. Unless another
 # ledger test process still holds the run lock (then that run cleans up), it
-# drops leftover ledger test databases/roles and the shared
-# ledger_owner/ledger_app/ledger_ro roles once nothing on the server depends
-# on them.
+# drops leftover ledger test databases/roles (recent reusable databases stay
+# for the next run) and the shared ledger_owner/ledger_app/ledger_ro roles
+# once nothing on the server depends on them.
 # The recipe exits with go test's status, or pgtestclean's if go test passed.
 test:
 	status=0; go test -race -timeout 15m -count=1 ./... || status=$$?; \
 	go run ./internal/pgtestenv/pgtestclean || { [ $$status -ne 0 ] || status=1; }; \
 	exit $$status
 
-# Removes leftover ledger test databases/roles from the test server without
+# Removes all ledger test databases (reusable ones too) and roles without
 # running the suite (e.g. after a killed run or a direct `go test`).
 test-clean-db:
-	go run ./internal/pgtestenv/pgtestclean
+	go run ./internal/pgtestenv/pgtestclean -all
 
 test-short:
 	go test -short -race -count=1 ./...
