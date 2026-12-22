@@ -68,6 +68,11 @@ below note which artifact a change affects.
 
 ### Fixed
 
+- `core.ConvertAt` ignores trailing zeros in the amount and the rate, so an
+  amount it returned can be converted again. The second hop was refused with
+  `ErrInvalidInput` (more than 36 fractional digits, all zeros at the end) in
+  the half-up and half-even modes, and with decimal v1.6.0 also in the down
+  and up modes. Every conversion that succeeded before returns the same result.
 - A deadlock or serialization failure on a row lock now wraps
   `core.ErrTransient`, like the advisory and idempotency locks: the original
   journal (`ReverseJournal`, `ReverseJournalFraction`, `PostJournal` with

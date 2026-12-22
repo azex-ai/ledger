@@ -109,7 +109,11 @@ func ConvertAt(amount, rate decimal.Decimal, targetExponent int32, mode Rounding
 	if err := validateAmountIsRescalable("convert at", "rate", rate); err != nil {
 		return decimal.Decimal{}, err
 	}
-	return Round(amount.Mul(rate), targetExponent, mode)
+	// Mul adds the exponents, trailing zeros included, and an amount that comes
+	// out of Round carries them: 10 at 18 places has exponent -18. Without
+	// Normalize the product of a second hop would exceed the working range with
+	// digits that are all zero.
+	return Round(amount.Normalize().Mul(rate.Normalize()), targetExponent, mode)
 }
 
 // Allocate splits total into len(weights) shares proportional to weights,
