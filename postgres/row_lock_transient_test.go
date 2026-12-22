@@ -23,10 +23,16 @@ import (
 // as the victim: its 40P01 arrived unclassified ("get journal: deadlock
 // detected", "get booking ...: deadlock detected").
 //
-// The victim is made deterministic here: Postgres runs the deadlock check in
-// the backend whose deadlock_timeout fires first, i.e. the one that started
-// waiting first, and that backend aborts itself. The host starts waiting on
-// the row first; the other session closes the cycle afterwards.
+// The victim is made deterministic here. A waiting backend runs the deadlock
+// check once, deadlock_timeout after it starts waiting, and aborts itself if
+// it finds a cycle. So the other session waits first, with a timeout that
+// never fires during the test, and the host's row lock closes the cycle: the
+// host's check, whenever it runs, is the only one and always finds it.
+//
+// The host used to wait first and the other session closed the cycle a few
+// milliseconds later, both on the default 1s. Their checks were then due
+// almost together, and on a loaded machine the other session's often ran
+// first and made it the victim, so the host's operation simply succeeded.
 //
 // Falsification: drop normalizeStoreError from the row-lock error path of the
 // entry point under test; its ErrorIs assertion fails.
@@ -87,40 +93,37 @@ func TestRowLock_DeadlockVictimIsTransient(t *testing.T) {
 			ctx := context.Background()
 			tgt := tc.setup(t, ctx, c)
 
-			// Host: holds the cycle lock, then (in op) waits on the row.
+			// Host: holds the cycle lock.
 			host, err := c.pool.Begin(ctx)
 			require.NoError(t, err)
 			defer func() { _ = host.Rollback(ctx) }()
+			_, err = host.Exec(ctx, "SET LOCAL deadlock_timeout = '50ms'")
+			require.NoError(t, err)
 			_, err = host.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(cycleLock))
 			require.NoError(t, err)
 
-			// Other: holds the row.
+			// Other: holds the row, then waits on the cycle lock.
 			other, err := c.pool.Begin(ctx)
 			require.NoError(t, err)
 			defer func() { _ = other.Rollback(ctx) }()
+			_, err = other.Exec(ctx, "SET LOCAL deadlock_timeout = '10min'")
+			require.NoError(t, err)
 			_, err = other.Exec(ctx, tgt.lockSQL, tgt.uid)
 			require.NoError(t, err)
-
-			done := make(chan struct{})
-			var hostErr error
+			otherDone := make(chan struct{})
+			var otherErr error
 			go func() {
-				defer close(done)
-				hostErr = tgt.op(ctx, host)
+				defer close(otherDone)
+				_, otherErr = other.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(cycleLock))
 			}()
-			waitAnyLockWaiter(t, c.pool, done)
+			waitAnyLockWaiter(t, c.pool, otherDone)
 
-			// Other closes the cycle; the host has been waiting longer, so its
-			// deadlock check fires first and it is the victim.
-			otherDone := make(chan error, 1)
-			go func() {
-				_, err := other.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(cycleLock))
-				otherDone <- err
-			}()
-			<-done
+			// The host's row lock closes the cycle.
+			hostErr := tgt.op(ctx, host)
 			// Release the host before asserting, so the other session's
 			// goroutine is finished with its tx before any deferred Rollback.
 			_ = host.Rollback(ctx)
-			otherErr := <-otherDone
+			<-otherDone
 			require.Error(t, hostErr, "the host must be the deadlock victim")
 			require.ErrorIs(t, hostErr, core.ErrTransient, "got %v", hostErr)
 			require.True(t, core.IsRetryable(hostErr))

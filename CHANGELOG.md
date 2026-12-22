@@ -18,6 +18,9 @@ below note which artifact a change affects.
 
 ### Changed
 
+- `ListHolderTransactions` counts each page journal's holders once instead of
+  once per pair of page journals, so a page of 100 no longer runs that count
+  10,000 times. Results are unchanged.
 - The pending timeout sweeper no longer releases a deposit still inside its
   window, and it sweeps a `(holder, currency)` again after its first expiry
   (I-72). `ledger-cli reorgs resolve` requires `--state-version`, and is
@@ -33,8 +36,12 @@ below note which artifact a change affects.
   `ledger-cli pending blocked` (I-72's liveness limit).
   See [upgrade notes](docs/BREAKING.md).
 
-- Go modules require 1.26.12. The workspace prefers 1.27.5. Rebuild host
-  binaries with the patched toolchain.
+- Go modules require 1.26.12. The workspace and each module's `toolchain` line
+  prefer 1.27.5; consumers are unaffected by that line. Rebuild host binaries
+  with the patched toolchain.
+- Dependencies move to their current minor versions, among them pgx v5.13.0
+  and `shopspring/decimal` v1.6.0. Importing this module raises both in the
+  host. decimal now refuses to parse exponents beyond 10,000 by default.
 - Balance-locking writes require statement-level snapshots. Use
   `pgx.ReadCommitted` for these writes. See [upgrade notes](docs/BREAKING.md).
 - HTTP requests reject conflicting idempotency key aliases and out-of-range
@@ -81,6 +88,8 @@ below note which artifact a change affects.
   `CallbackDeliverer` and `LocalDispatcher` are safe for concurrent use.
   `chains/evm`'s fallback balance scan validates every address before it
   starts any RPC, so a bad address no longer leaves reads running.
+- `chains/evm` requires `golang.org/x/net` v0.64.0 (GO-2026-7051 and
+  GO-2026-7052, HTTP/2 paths reachable from the RPC client).
 
 See the [multi-currency audit](docs/audits/2026-12-19-ledger/README.md)
 for reproduction steps and integration guidance.
