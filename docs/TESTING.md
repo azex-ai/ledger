@@ -30,8 +30,20 @@ a full suite into a successful skip.
      partitions, database-level and role-in-database settings) with the one
      recorded when it was created. **A changed database is dropped, never
      reused or repaired**;
-  3. empties the tables, puts back the rows and sequence positions the
-     migrations left, clears planner statistics, and checks the result.
+  3. empties the tables that were used (also one that is empty again: its file
+     size and row estimate would change query plans), puts back the rows and
+     sequence positions the migrations left, clears planner statistics, and
+     checks the result.
+
+  A database that a server restart left half dropped (`datconnlimit = -2`)
+  cannot be connected to; it is dropped and replaced at its next claim, and a
+  template in that state is rebuilt.
+
+  **Close every pool and connection a test opens.** One still connected after
+  the test would write into the next test's database, so a test that leaves any
+  fails (after a 30-second wait for the server to notice closed ones) and its
+  database is dropped. What this cannot see is a leaked pool that has no
+  connection open at that moment.
 
   The reset runs with `session_replication_role = replica` in one transaction of
   the fixture's own superuser connection. No product trigger or migration is
