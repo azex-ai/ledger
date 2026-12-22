@@ -2009,6 +2009,9 @@ effect of running reconcile.
   (DB-backed: poisons a checkpoint, refreshes `system_rollups` from it, and
   requires the check to catch the drift against entries)
 - `service.TestFullReconciliation_DetectsSnapshotDrift`
+- `service.TestSnapshotDrift_DayIsUTCInEverySessionTimeZone` (the snapshot day
+  is the UTC day whatever the session's `TimeZone`: a correct snapshot passes
+  and one wrong by the entries next to either midnight is reported)
 
 **Related tests** (same-package `service` unit tests against a mock querier,
 calling `runCheck2GlobalBalance` / `runCheckSystemRollupIntegrity` /

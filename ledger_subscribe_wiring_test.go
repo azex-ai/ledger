@@ -83,8 +83,8 @@ func TestServiceWorker_SubscribeWorksWithoutManualWiring(t *testing.T) {
 	case evt := <-received:
 		require.Equal(t, core.Status("confirming"), evt.ToStatus,
 			"the handler must receive the transition event")
-	case <-time.After(5 * time.Second):
-		t.Fatal("no event reached the handler within 5s (100 poll cycles at the configured 50ms interval) -- " +
+	case <-time.After(time.Minute):
+		t.Fatal("no event reached the handler within a minute (the configured poll interval is 50ms) -- " +
 			"ledger.Service.Worker is no longer wiring the event poller, so Subscribe delivers nothing. " +
 			"This is the exact regression the facade wiring exists to prevent.")
 	}

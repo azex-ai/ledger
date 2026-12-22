@@ -805,9 +805,11 @@ func TestPendingStore_ConfirmPending_GlobalLockOrder_NoDeadlockWithOrdinaryPost(
 
 	var wg sync.WaitGroup
 	var confirmErr error
+	confirmDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(confirmDone)
 		_, confirmErr = ps.ConfirmPending(ctx, core.ConfirmPendingInput{
 			AccountHolder:  userID,
 			CurrencyUID:    curUID,
@@ -817,10 +819,9 @@ func TestPendingStore_ConfirmPending_GlobalLockOrder_NoDeadlockWithOrdinaryPost(
 		})
 	}()
 
-	// Give ConfirmPending time to reach its blocking acquisition. It cannot
-	// produce a false PASS: if it had not got that far, the probe's second
-	// lock would simply be uncontested -- the same observation asserted below.
-	time.Sleep(1500 * time.Millisecond)
+	// The probe asks for its second lock only once ConfirmPending is seen
+	// blocked on the first.
+	waitAnyLockWaiter(t, p, confirmDone)
 
 	probeErr := postgres.AcquireBalanceLocksForTest(ctx, probeQ,
 		[]postgres.BalancePair{postgres.NewBalancePair(userID, currencyID)})

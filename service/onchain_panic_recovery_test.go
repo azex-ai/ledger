@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/testwait"
 )
 
 // TestOnchain_RunLoop_PanicDoesNotCrashProcess pins I-M9 / C-M7 part 3
@@ -25,17 +26,17 @@ func TestOnchain_RunLoop_PanicDoesNotCrashProcess(t *testing.T) {
 	metrics := newJobMetricsRecorder()
 	o := &Onchain{deps: OnchainDeps{Logger: core.NopLogger(), Metrics: metrics}}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-
-	err := o.runLoop(ctx, onchainJob{
-		name:     "test_job",
-		interval: 10 * time.Millisecond,
-		tick: func(context.Context) error {
-			panic("simulated job bug")
-		},
-		countTicks: true,
-	})
+	// The failed count is written last, after the panicked one.
+	err := testwait.RunUntil(t, func(ctx context.Context) error {
+		return o.runLoop(ctx, onchainJob{
+			name:     "test_job",
+			interval: 10 * time.Millisecond,
+			tick: func(context.Context) error {
+				panic("simulated job bug")
+			},
+			countTicks: true,
+		})
+	}, func() bool { return metrics.count(metrics.failed, "test_job") > 0 })
 	require.NoError(t, err, "runLoop must return cleanly (via ctx cancellation), not propagate the tick's panic")
 
 	assert.Greater(t, metrics.count(metrics.panicked, "test_job"), 0, "JobPanicked(\"test_job\") must be emitted at least once")

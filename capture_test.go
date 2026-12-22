@@ -14,6 +14,7 @@ import (
 
 	"github.com/azex-ai/ledger"
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/postgrestest"
 )
 
 func reserveForCapture(t *testing.T, ctx context.Context, f exchangeFixture) *core.Reservation {
@@ -304,18 +305,10 @@ func TestCapture_ReleasedAndExpiredReservationsCannotCharge(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("expired=%t", expired), func(t *testing.T) {
 			f := seedExchangeFixture(t, ctx)
-			ttl := time.Minute
-			if expired {
-				ttl = time.Millisecond
-			}
-			r, err := f.svc.Reserver().Reserve(ctx, core.ReserveInput{AccountHolder: f.holder, CurrencyUID: f.usdc, Amount: decimal.NewFromInt(1), IdempotencyKey: "expiry-reserve", ExpiresIn: ttl})
+			r, err := f.svc.Reserver().Reserve(ctx, core.ReserveInput{AccountHolder: f.holder, CurrencyUID: f.usdc, Amount: decimal.NewFromInt(1), IdempotencyKey: "expiry-reserve", ExpiresIn: time.Hour})
 			require.NoError(t, err)
 			if expired {
-				require.Eventually(t, func() bool {
-					var done bool
-					err := f.pool.QueryRow(ctx, "SELECT clock_timestamp() >= expires_at FROM reservations WHERE uid=$1", r.UID).Scan(&done)
-					return err == nil && done
-				}, time.Second, time.Millisecond)
+				postgrestest.AgeReservation(t, f.pool, r.UID, 2*time.Hour)
 			} else {
 				require.NoError(t, f.svc.Reserver().Release(ctx, core.ReleaseInput{ReservationUID: r.UID, IdempotencyKey: "released"}))
 			}

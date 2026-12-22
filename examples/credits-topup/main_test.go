@@ -19,7 +19,7 @@ import (
 
 func TestPurchaseConcurrentDepositLockOrder(t *testing.T) {
 	svc, admin, usdc, credits := fixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	deposit(t, svc, usdc)
 	var currencyID int64
@@ -41,7 +41,7 @@ func TestPurchaseConcurrentDepositLockOrder(t *testing.T) {
 			var blocked bool
 			err := admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))").Scan(&blocked)
 			return err == nil && blocked
-		}, 3*time.Second, 10*time.Millisecond)
+		}, 30*time.Second, 10*time.Millisecond)
 		_, err = tx.JournalWriter().ExecuteTemplate(ctx, "deposit_confirm", core.TemplateParams{
 			HolderID: userID, CurrencyUID: usdc, IdempotencyKey: "concurrent-deposit",
 			Amounts: map[string]decimal.Decimal{"amount": decimal.NewFromInt(1)},
@@ -323,7 +323,7 @@ func TestCancelledContext_ReleaseUsesBoundedCleanupContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.Error(t, captureCredits(ctx, svc, r, decimal.Zero, "failed-result", false))
-	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer stop()
 	require.NoError(t, captureCredits(cleanup, svc, r, decimal.Zero, "failed-result", false))
 	balance(t, svc, credits, "1000", "0")
@@ -368,16 +368,11 @@ func TestCredits_ExactPrecisionAndExpiredUsage(t *testing.T) {
 	balance(t, svc, credits, "0.001", "0")
 	r, err := svc.Reserver().Reserve(ctx, core.ReserveInput{
 		AccountHolder: userID, CurrencyUID: credits, Amount: decimal.RequireFromString("0.001"),
-		IdempotencyKey: "short-stream", ExpiresIn: time.Second,
+		IdempotencyKey: "stream", ExpiresIn: time.Hour,
 	})
 	require.NoError(t, err)
 	require.NoError(t, captureCredits(ctx, svc, r, decimal.RequireFromString("0.000001"), "first-micro-event", true))
-	// Observe the database's expiry clock, without mutating immutable timestamps.
-	require.Eventually(t, func() bool {
-		var expired bool
-		err := admin.QueryRow(ctx, "SELECT expires_at <= clock_timestamp() FROM reservations WHERE uid = $1", r.UID).Scan(&expired)
-		return err == nil && expired
-	}, 5*time.Second, 20*time.Millisecond)
+	postgrestest.AgeReservation(t, admin, r.UID, 2*time.Hour)
 	require.ErrorIs(t, captureCredits(ctx, svc, r, decimal.RequireFromString("0.000001"), "late-micro-event", true), core.ErrInvalidTransition)
 	// Replaying already-accounted usage remains valid after expiry, and final
 	// closure frees the unused budget without another charge.

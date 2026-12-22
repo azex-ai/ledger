@@ -13,6 +13,7 @@ import (
 	"github.com/azex-ai/ledger"
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/service"
 )
 
@@ -110,7 +111,7 @@ func TestServiceWorker_RefusesToRunUnderTheDefaultSilentLogger(t *testing.T) {
 	worker, err := svc.Worker(service.DefaultWorkerConfig())
 	require.NoError(t, err)
 
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, testwait.Guard)
 	defer cancel()
 	runErr := worker.Run(runCtx)
 
@@ -130,7 +131,6 @@ func TestServiceWorker_RefusesToRunUnderTheDefaultSilentLogger(t *testing.T) {
 // content of the startup report, which is the line the previous round added
 // and nothing ever checked was reachable.
 func TestServiceWorker_StartsAndReportsWhenALoggerIsInjected(t *testing.T) {
-	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
 	logger := &recordingLogger{}
@@ -141,9 +141,7 @@ func TestServiceWorker_StartsAndReportsWhenALoggerIsInjected(t *testing.T) {
 	worker, err := svc.Worker(cfg)
 	require.NoError(t, err)
 
-	runCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	require.NoError(t, worker.Run(runCtx))
+	require.NoError(t, testwait.RunUntil(t, worker.Run, func() bool { return logger.contains("worker: starting") }))
 
 	require.True(t, logger.contains("worker: starting", "event_delivery_webhook", "false"),
 		"the startup report must reach the injected logger and say which optional jobs are OFF; got %v", logger.snapshot())

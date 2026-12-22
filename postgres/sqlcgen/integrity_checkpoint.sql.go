@@ -271,7 +271,7 @@ recomputed AS (
     COALESCE(SUM(ledger_signed_amount(c.normal_side, je.entry_type, je.amount)), 0)::numeric AS balance
   FROM journal_entries je
   INNER JOIN classifications c ON c.id = je.classification_id
-  WHERE je.effective_at < (SELECT d FROM latest_date) + INTERVAL '1 day'
+  WHERE je.effective_at < ((SELECT d FROM latest_date) + 1)::timestamp AT TIME ZONE 'UTC'
   GROUP BY je.account_holder, je.currency_id, je.classification_id
 )
 SELECT
@@ -309,6 +309,9 @@ type ReconcileLatestSnapshotDriftRow struct {
 // see docs/plans/2026-08-21-tamper-evident-ledger-design.md M4. When
 // balance_snapshots is empty, latest_date.d is NULL and the final WHERE
 // matches zero rows (nothing to check yet, not a violation).
+// The cutoff is midnight UTC, the day the snapshot writer uses
+// (service.normalizeDay). Comparing effective_at with a bare date would use
+// midnight in the session's time zone instead.
 func (q *Queries) ReconcileLatestSnapshotDrift(ctx context.Context, pageLimit int32) ([]ReconcileLatestSnapshotDriftRow, error) {
 	rows, err := q.db.Query(ctx, reconcileLatestSnapshotDrift, pageLimit)
 	if err != nil {

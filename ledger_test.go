@@ -331,8 +331,8 @@ func TestServiceWorker_AttestsAutomaticallyWhenAttestorConfigured(t *testing.T) 
 			return false
 		}
 		return seq > 0
-	}, 5*time.Second, 50*time.Millisecond,
-		"the P6 batch attestation chain never advanced within 5s -- ledger.Service.Worker "+
+	}, time.Minute, 50*time.Millisecond,
+		"the P6 batch attestation chain never advanced within a minute -- ledger.Service.Worker "+
 			"is not wiring SetAttestor automatically even though this Service was constructed "+
 			"WithAttestor. This is the exact regression the auto-wiring exists to prevent.")
 }

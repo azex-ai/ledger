@@ -19,6 +19,7 @@ import (
 
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/service"
 )
 
@@ -635,9 +636,7 @@ func TestDeadLetterSignals_ReachAWebhookOnlyDeployment(t *testing.T) {
 
 	// And the backlog gauge is sampled by a job that does not need a chain
 	// reader to exist.
-	runCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	require.NoError(t, push.Run(runCtx))
+	require.NoError(t, testwait.RunUntil(t, push.Run, h.metrics.ticked("onchain_dead_letter_backlog")))
 
 	backlog := h.metrics.backlogCalls()
 	require.NotEmpty(t, backlog, "a deployment that can create a dead letter must be able to see how many it has")

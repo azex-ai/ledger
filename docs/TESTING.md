@@ -137,6 +137,27 @@ psql -h 127.0.0.1 -U dev -d postgres -c \
 Neither global package serialization nor retries are a substitute for
 isolation.
 
+## Time in tests
+
+A test must not need the machine to be fast. Two shapes fail on a busy one:
+"do this before the 1-second TTL runs out" and "run the loop for 100 ms, then
+expect a tick". Write these instead:
+
+- Expiry or age: give the row a TTL of an hour, act on it, then move it into
+  the past with `postgrestest.AgeReservation` / `AgeJournals`. They switch
+  triggers off for their own transaction, because those timestamps are
+  immutable; the product's expiry check runs unchanged.
+- A background loop: `testwait.RunUntil` stops it when the awaited condition
+  holds, not after a fixed time.
+- "The other side is blocked by now": poll `pg_stat_activity` for the waiter
+  (`waitAnyLockWaiter` in `postgres/`), do not sleep.
+- "Refuses without doing the expensive work": `testwait.Cheaply` bounds the
+  memory allocated, not the time.
+- A timer inside the product: give it a clock the test advances
+  (`service.WithSweepNowForTest`).
+
+A timeout that only bounds a hang is fine; make it a minute.
+
 ## Modules and consumers
 
 The root `./...` pattern does not cross Go module boundaries. Verify all four:

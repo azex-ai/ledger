@@ -26,13 +26,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/core"
+	"github.com/azex-ai/ledger/internal/testwait"
 )
 
 // pathologicalAmounts are amounts that are cheap to hold and ruinous to
@@ -50,33 +50,27 @@ var pathologicalAmounts = map[string]string{
 // special-cased -- the assertion is "this input is rejected quickly", and it
 // is, for a reason that is also correct.
 
-// rejectionBudget is how long a magnitude check may take. The real check is
-// three field reads and a small integer's digit count; 100ms is four orders
-// of magnitude of headroom, and the failure it guards against does not
-// terminate at all, so there is no risk of a flaky middle ground.
-const rejectionBudget = 100 * time.Millisecond
+// rejectionLimit is how much a magnitude check may allocate. The real check is
+// three field reads and a small integer's digit count; the failure it guards
+// against writes out the digits, hundreds of megabytes of them.
+const rejectionLimit = 1 << 20
 
-// mustReject runs validate and requires it to fail WITHIN the budget.
+// mustReject runs validate and requires it to fail without expanding the value.
+//
+// Returning an error eventually is not the property: the value is cheap to
+// hold and ruinous to render, so a check that expands it before refusing it IS
+// the denial of service.
 func mustReject(t *testing.T, entry, amount, why string, validate func(decimal.Decimal) error) {
 	t.Helper()
 	d, err := decimal.NewFromString(amount)
 	require.NoErrorf(t, err, "%s: the wire parses %q cheaply -- that is the whole problem", entry, amount)
 
-	done := make(chan error, 1)
-	go func() { done <- validate(d) }()
-
-	select {
-	case verr := <-done:
-		require.Errorf(t, verr, "%s accepted amount %q (%s). NUMERIC(30,18) cannot store it, and something downstream "+
-			"has to expand it to find that out", entry, amount, why)
-		assert.ErrorIsf(t, verr, core.ErrInvalidInput,
-			"%s rejected %q with an error that is not ErrInvalidInput, so the HTTP boundary cannot map it: %v", entry, amount, verr)
-	case <-time.After(rejectionBudget):
-		t.Fatalf("%s did not reject amount %q (%s) within %v.\n\n"+
-			"Returning an error eventually is not the property: the value is cheap to hold and ruinous to render, so a "+
-			"check that expands it before refusing it IS the denial of service. The check must read the exponent and "+
-			"the coefficient's digit count and nothing else", entry, amount, why, rejectionBudget)
-	}
+	t.Logf("%s: %q (%s)", entry, amount, why)
+	verr := testwait.Cheaply(t, rejectionLimit, func() error { return validate(d) })
+	require.Errorf(t, verr, "%s accepted amount %q (%s). NUMERIC(30,18) cannot store it, and something downstream "+
+		"has to expand it to find that out", entry, amount, why)
+	assert.ErrorIsf(t, verr, core.ErrInvalidInput,
+		"%s rejected %q with an error that is not ErrInvalidInput, so the HTTP boundary cannot map it: %v", entry, amount, verr)
 }
 
 func TestValidateAmountMagnitude_RejectsWhatNumericCannotStore(t *testing.T) {

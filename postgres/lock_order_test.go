@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -223,11 +222,9 @@ func batchRequests(curUID string, keyPrefix string, holders ...int64) []core.Tem
 // smallest key, so the batch blocks on its FIRST acquisition holding no
 // balance lock at all, P's bal(h1) is uncontested, and no cycle can form.
 //
-// The sleep is what makes this deterministic rather than a race: it gives the
-// batch time to reach its blocking acquisition before P asks for its second
-// lock. It cannot produce a false PASS -- if the batch were still ahead of
-// where the comment says it is, P would simply take an uncontested lock,
-// which is the same observation the assertion makes.
+// Waiting until the batch is seen blocked is what makes this deterministic
+// rather than a race: P asks for its second lock only once the batch has
+// reached its blocking acquisition.
 func runBatchLockOrderProbe(t *testing.T, pool *pgxpool.Pool, currencyID, h1, h2 int64, execBatch func() error) {
 	t.Helper()
 	ctx := context.Background()
@@ -243,13 +240,15 @@ func runBatchLockOrderProbe(t *testing.T, pool *pgxpool.Pool, currencyID, h1, h2
 
 	var wg sync.WaitGroup
 	var batchErr error
+	batchDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(batchDone)
 		batchErr = execBatch()
 	}()
 
-	time.Sleep(1500 * time.Millisecond)
+	waitAnyLockWaiter(t, pool, batchDone)
 
 	probeErr := postgres.AcquireBalanceLocksForTest(ctx, probeQ,
 		[]postgres.BalancePair{postgres.NewBalancePair(h1, currencyID)})
@@ -496,9 +495,11 @@ func TestPostJournal_EventLink_LocksBookingBeforeBalances(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var postErr error
+	postDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(postDone)
 		_, postErr = store.PostJournal(ctx, core.JournalInput{
 			JournalTypeUID: jtUID,
 			IdempotencyKey: postgrestest.UniqueKey("blkord-post"),
@@ -510,7 +511,7 @@ func TestPostJournal_EventLink_LocksBookingBeforeBalances(t *testing.T) {
 		})
 	}()
 
-	time.Sleep(1500 * time.Millisecond)
+	waitAnyLockWaiter(t, pool, postDone)
 
 	probeQ := postgres.NewQueriesForTest(probeTx)
 	probeErr := postgres.AcquireBalanceLocksForTest(ctx, probeQ,

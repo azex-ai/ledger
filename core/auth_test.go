@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/azex-ai/ledger/internal/testwait"
 )
 
 // ---------------------------------------------------------------------------
@@ -116,17 +118,10 @@ func TestEncodeAmount_RejectsOutOfRangeMagnitude(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decimal.NewFromString(%q): %v", pathological, err)
 		}
-		done := make(chan error, 1)
-		go func() { _, encErr := EncodeAmount(amt); done <- encErr }()
-		select {
-		case encErr := <-done:
-			if encErr == nil {
-				t.Fatalf("EncodeAmount(%q): expected an error, got nil", pathological)
-			}
-		case <-time.After(100 * time.Millisecond):
-			t.Fatalf("EncodeAmount(%q) did not return within 100ms. Returning an error eventually is not the "+
-				"property: the value is cheap to hold and ruinous to expand, so a check that computes "+
-				"10^(18+exponent) before refusing it IS the hang", pathological)
+		// Returning an error eventually is not the property: a check that
+		// computes 10^(18+exponent) before refusing it IS the hang.
+		if err := testwait.Cheaply(t, 1<<20, func() error { _, encErr := EncodeAmount(amt); return encErr }); err == nil {
+			t.Fatalf("EncodeAmount(%q): expected an error, got nil", pathological)
 		}
 	}
 }
