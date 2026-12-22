@@ -101,6 +101,8 @@ type entryScanCost struct {
 	partitions int
 	rowsRead   float64
 	execMS     float64
+	// subPlanRuns is how many times the most-executed correlated subquery ran.
+	subPlanRuns float64
 }
 
 func explainEntryScanCost(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) entryScanCost {
@@ -121,6 +123,10 @@ func explainEntryScanCost(t *testing.T, pool *pgxpool.Pool, sql string, args ...
 	cost := entryScanCost{execMS: parsed[0].ExecutionMS}
 	var walk func(node map[string]any)
 	walk = func(node map[string]any) {
+		if node["Parent Relationship"] == "SubPlan" {
+			runs, _ := node["Actual Loops"].(float64)
+			cost.subPlanRuns = max(cost.subPlanRuns, runs)
+		}
 		if rel, ok := node["Relation Name"].(string); ok && strings.HasPrefix(rel, "journal_entries") {
 			touched[rel] = true
 			rows, _ := node["Actual Rows"].(float64)
@@ -438,7 +444,7 @@ func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 	require.ElementsMatch(t, []string{"AccountHolder", "CursorID", "PageLimit"}, params,
 		"the query's parameters changed; teach this gate how to bind them")
 
-	costOf := func(f historyFixture) entryScanCost {
+	costOf := func(f historyFixture, limit int64) entryScanCost {
 		args := make([]any, len(params))
 		for i, name := range params {
 			switch name {
@@ -447,7 +453,7 @@ func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 			case "CursorID":
 				args[i] = int64(0) // first page
 			case "PageLimit":
-				args[i] = int64(20)
+				args[i] = limit
 			default:
 				t.Fatalf("ListHolderTransactionRows gained parameter %q; teach this gate how to bind it", name)
 			}
@@ -464,7 +470,7 @@ func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 
 	// The holder under measurement: a modest, fixed history.
 	subject := seedHistory(t, pool, 7301, 12, 20, 3, 5)
-	beforeNeighbours := costOf(subject)
+	beforeNeighbours := costOf(subject, 20)
 	t.Logf("holder %d alone: entry rows read for page one=%.0f", subject.holder, beforeNeighbours.rowsRead)
 
 	// Now the ledger acquires other customers, ten times over.
@@ -475,7 +481,7 @@ func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 	}
 	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM journals`).Scan(&tableRows))
 
-	afterNeighbours := costOf(subject)
+	afterNeighbours := costOf(subject, 20)
 	t.Logf("holder %d among %d journals: entry rows read for page one=%.0f", subject.holder, tableRows, afterNeighbours.rowsRead)
 
 	assert.LessOrEqual(t, afterNeighbours.rowsRead, 3*beforeNeighbours.rowsRead,
@@ -486,4 +492,15 @@ func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
 	assert.Less(t, afterNeighbours.rowsRead, float64(tableRows)/2,
 		"page one read %.0f rows out of a %d-journal table to return 20 journals",
 		afterNeighbours.rowsRead, tableRows)
+
+	// The per-journal holder count runs once per journal on the page, up to
+	// the largest page the store serves. Without MATERIALIZED on
+	// page_user_holders it ran once per PAIR of page journals: 400 times for
+	// this page of 20, 10,000 times for a page of 100.
+	for _, limit := range []int64{1, 20, 100} {
+		cost := costOf(subject, limit)
+		t.Logf("page of %d: holder count ran %.0f times, entry rows read=%.0f", limit, cost.subPlanRuns, cost.rowsRead)
+		assert.Equal(t, float64(limit), cost.subPlanRuns,
+			"a page of %d journals ran the holder count %.0f times", limit, cost.subPlanRuns)
+	}
 }

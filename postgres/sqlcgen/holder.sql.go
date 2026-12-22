@@ -153,7 +153,7 @@ WITH page_journals AS (
     ORDER BY j.id DESC
     LIMIT $3::bigint
 ),
-page_user_holders AS (
+page_user_holders AS MATERIALIZED (
     SELECT pj.id AS journal_id,
            (SELECT COUNT(DISTINCT je.account_holder)
               FROM journal_entries je
@@ -301,6 +301,10 @@ type ListHolderTransactionRowsRow struct {
 // form let the planner hash-join the whole of journal_entries, which made
 // page one's cost track the table instead of the page
 // (TestListHolderTransactions_PageCostDoesNotGrowWithTheTable).
+//
+// MATERIALIZED, because the subquery alone does not pin that: inlined into
+// the LEFT JOIN below, it was evaluated for every pair of page journals, so
+// a page of 100 ran it 10,000 times. Materialized, it runs once per journal.
 func (q *Queries) ListHolderTransactionRows(ctx context.Context, arg ListHolderTransactionRowsParams) ([]ListHolderTransactionRowsRow, error) {
 	rows, err := q.db.Query(ctx, listHolderTransactionRows, arg.AccountHolder, arg.CursorID, arg.PageLimit)
 	if err != nil {

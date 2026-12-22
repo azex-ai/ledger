@@ -16,6 +16,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -103,17 +104,70 @@ func createNamedDatabase(t testing.TB, base, name string) string {
 	t.Helper()
 	require.NoError(t, process.exec("CREATE DATABASE "+pgx.Identifier{name}.Sanitize()))
 	trace("create", name, t.Name())
-	dropOnCleanup(t, name)
+	dropOnCleanup(t, base, name)
 	return databaseURL(t, base, name)
 }
 
-func dropOnCleanup(t testing.TB, name string) {
+func dropOnCleanup(t testing.TB, base, name string) {
 	t.Cleanup(func() {
+		if t.Failed() {
+			logServerState(t, base)
+		}
 		trace("drop", name, t.Name())
 		if err := process.exec("DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize() + " WITH (FORCE)"); err != nil {
 			t.Errorf("drop test database %s: %v", name, err)
+			logServerState(t, base)
 		}
 	})
+}
+
+// logServerState logs what the shared server was doing when a test failed:
+// connections against the limit, and the longest-running statements with what
+// they wait on. A failure that does not reproduce is usually another process's
+// load, and that is gone by the time anyone looks.
+func logServerState(t testing.TB, base string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, base)
+	if err != nil {
+		t.Logf("server state unavailable: %v", err)
+		return
+	}
+	defer func() { _ = conn.Close(ctx) }()
+
+	var state string
+	if err := conn.QueryRow(ctx, `
+		SELECT format('connections=%s/%s active=%s waiting_on_locks=%s up_since=%s',
+		       count(*), current_setting('max_connections'),
+		       count(*) FILTER (WHERE state = 'active'),
+		       count(*) FILTER (WHERE wait_event_type = 'Lock'),
+		       pg_postmaster_start_time())
+		FROM pg_stat_activity WHERE backend_type = 'client backend'`).Scan(&state); err != nil {
+		t.Logf("server state unavailable: %v", err)
+		return
+	}
+	t.Logf("server state: %s", state)
+
+	rows, err := conn.Query(ctx, `
+		SELECT format('%s %s running %s, waiting on %s/%s: %s', datname, pid,
+		       clock_timestamp() - query_start, coalesce(wait_event_type, '-'), coalesce(wait_event, '-'),
+		       left(regexp_replace(query, '\s+', ' ', 'g'), 120))
+		FROM pg_stat_activity
+		WHERE state = 'active' AND backend_type = 'client backend' AND pid <> pg_backend_pid()
+		  AND datname LIKE 'ledger\_test\_%'
+		ORDER BY query_start LIMIT 10`)
+	if err != nil {
+		t.Logf("server activity unavailable: %v", err)
+		return
+	}
+	active, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Logf("server activity unavailable: %v", err)
+	}
+	for _, line := range active {
+		t.Logf("server activity: %s", line)
+	}
 }
 
 func databaseURL(t testing.TB, base, name string) string {
@@ -166,6 +220,9 @@ func SetupDB(t testing.TB) *pgxpool.Pool {
 	name, err := claimPooled(base, t.Name())
 	require.NoError(t, err)
 	t.Cleanup(func() {
+		if t.Failed() {
+			logServerState(t, base)
+		}
 		if err := releasePooled(name); err != nil {
 			t.Errorf("release test database %s: %v", name, err)
 		}
@@ -181,7 +238,7 @@ func SetupFreshDB(t testing.TB) *pgxpool.Pool {
 	base := baseConnection(t)
 	name := nextDatabaseName()
 	require.NoError(t, copyTemplate(base, name, t.Name()))
-	dropOnCleanup(t, name)
+	dropOnCleanup(t, base, name)
 	return openPool(t, databaseURL(t, base, name))
 }
 

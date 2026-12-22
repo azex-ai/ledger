@@ -74,8 +74,9 @@ Core engine capabilities:
 ## Local Development with go.work
 
 Use a patched toolchain. The module minimum is Go 1.26.12. On the 1.27 line
-use 1.27.5 or newer. The repository workspace selects Go 1.27.5 when
-automatic toolchain selection is enabled. External hosts choose their own
+use 1.27.5 or newer. The repository's `go.work` and `go.mod` files name Go
+1.27.5 as their `toolchain`, which applies only to commands run inside this
+repository; Go ignores that line in a dependency. External hosts choose their own
 toolchain and need to rebuild binaries after updating it.
 
 To consume the local copy of `azex-ai/ledger` from a sibling Go module, drop a

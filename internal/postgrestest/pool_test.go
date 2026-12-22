@@ -22,7 +22,7 @@ func stampedCopy(t *testing.T) (base, name string) {
 	base = baseConnection(t)
 	name = nextDatabaseName()
 	require.NoError(t, copyTemplate(base, name, t.Name()))
-	dropOnCleanup(t, name)
+	dropOnCleanup(t, base, name)
 	require.NoError(t, stampPooled(base, name))
 	return base, name
 }
@@ -209,6 +209,45 @@ func TestDatabasesInUseAreExclusive(t *testing.T) {
 	require.False(t, got, "another process")
 }
 
+const failingHelperEnv = "LEDGER_TEST_FAILING_HELPER"
+
+// TestFailingHelper is not a test of its own: other tests run it in a process
+// of its own to see what a failing test reports.
+func TestFailingHelper(t *testing.T) {
+	switch os.Getenv(failingHelperEnv) {
+	case "":
+	case "SetupDB":
+		SetupDB(t)
+		t.Error("fails on purpose")
+	case "SetupFreshDB":
+		SetupFreshDB(t)
+		t.Error("fails on purpose")
+	default:
+		t.Fatal("unknown mode")
+	}
+}
+
+func runFailingHelper(t *testing.T, mode string) (output string) {
+	t.Helper()
+	baseConnection(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFailingHelper$") //nolint:gosec // this test binary
+	cmd.Env = append(os.Environ(), failingHelperEnv+"="+mode, maxProcessesEnv+"=100")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "the helper must fail; output:\n%s", out)
+	return string(out)
+}
+
+func TestFailedTestLogsServerState(t *testing.T) {
+	for _, mode := range []string{"SetupDB", "SetupFreshDB"} {
+		t.Run(mode, func(t *testing.T) {
+			out := runFailingHelper(t, mode)
+			require.Contains(t, out, "fails on purpose")
+			require.Contains(t, out, "server state: connections=")
+		})
+	}
+}
+
 const killedHelperEnv = "LEDGER_TEST_KILLED_HELPER"
 
 // TestKilledProcessHelper is not a test of its own: it is the process that
@@ -288,7 +327,7 @@ func TestCleanupSparesDatabasesInUse(t *testing.T) {
 	}
 	create := func(name string) {
 		require.NoError(t, process.exec("CREATE DATABASE "+pgx.Identifier{name}.Sanitize()))
-		dropOnCleanup(t, name)
+		dropOnCleanup(t, base, name)
 	}
 	exists := func(name string) (ok bool) {
 		require.NoError(t, process.queryRow("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", []any{name}, &ok))
