@@ -36,6 +36,9 @@ below note which artifact a change affects.
 - Go modules require 1.26.12. The workspace and each module's `toolchain` line
   prefer 1.27.5; consumers are unaffected by that line. Rebuild host binaries
   with the patched toolchain.
+- Dependencies move to their current minor versions, among them pgx v5.13.0
+  and `shopspring/decimal` v1.6.0. Importing this module raises both in the
+  host. decimal now refuses to parse exponents beyond 10,000 by default.
 - Balance-locking writes require statement-level snapshots. Use
   `pgx.ReadCommitted` for these writes. See [upgrade notes](docs/BREAKING.md).
 - HTTP requests reject conflicting idempotency key aliases and out-of-range
