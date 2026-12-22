@@ -71,6 +71,14 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    # Both supported lines: 1.26.x is the go.mod minimum a consumer may build
+    # with, 1.27.x is the `toolchain` this repository develops on. setup-go
+    # exports GOTOOLCHAIN=local, so the toolchain directive alone never
+    # reaches CI.
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
     services:
       postgres:
         image: postgres:17
@@ -100,7 +108,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.x'
+          go-version: ${{ matrix.go-version }}
           # check-latest: runner manifests lag new patch releases; vulncheck
           # fails on stdlib CVEs already fixed in the newest patch without it.
           check-latest: true
@@ -161,7 +169,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-corpus
+          name: fuzz-corpus-${{ matrix.go-version }}
           path: core/testdata/fuzz/
           if-no-files-found: ignore
           retention-days: 14
@@ -182,7 +190,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.x'
+          go-version: '1.27.x'
           # check-latest: runner manifests lag new patch releases; vulncheck
           # fails on stdlib CVEs already fixed in the newest patch without it.
           check-latest: true
@@ -219,11 +227,16 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    # Same two lines as the test job.
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ['1.26.x', '1.27.x']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.x'
+          go-version: ${{ matrix.go-version }}
           # check-latest: runner manifests lag new patch releases; vulncheck
           # fails on stdlib CVEs already fixed in the newest patch without it.
           check-latest: true

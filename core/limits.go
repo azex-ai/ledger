@@ -90,6 +90,10 @@ func validateFreeformFields(scope string, source string, metadata map[string]str
 // bound. Any credential that can post a journal could stop the process,
 // and library-mode callers had nothing in front of them at all.
 //
+// decimal v1.5.0 and later refuse that string while parsing, by default. The
+// check stays: decimal.New and NewFromBigInt accept any exponent, and a host
+// may raise decimal.MaxDecodeExponent.
+//
 // The check has to run before any arithmetic, not just before storage:
 // adding two decimals with different exponents rescales one of them, which
 // expands it the same way.
