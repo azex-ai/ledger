@@ -68,7 +68,7 @@ a full suite into a successful skip.
   `ledger_test_<pid>_<n>` databases whose process no longer holds its lock and
   that nobody is connected to, and shared databases that are unlocked and either
   unfinished or, for another fingerprint, older than 24 hours.
-- **Connections.** At most 6 tests server-wide have databases at a time
+- **Connections.** At most 5 tests server-wide have databases at a time
   (`LEDGER_TEST_PG_MAX_TESTS`), whichever process, worktree or parallel test
   they are in; the others wait. A test and its subtests count once, however
   many databases they set up. Each pool from the fixture has at most 8

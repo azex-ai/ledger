@@ -122,7 +122,7 @@ func (s *session) unlock(namespace, key int32) error {
 // tests hold no slot has only its session. LEDGER_TEST_PG_MAX_TESTS overrides
 // the number of slots.
 const (
-	defaultMaxTests  = 6
+	defaultMaxTests  = 5 // x 8 connections = 40: with four full azex-server suites (40 each), 200 on the shared server
 	maxTestsEnv      = "LEDGER_TEST_PG_MAX_TESTS"
 	slotWait         = 10 * time.Minute
 	lockPollInterval = 50 * time.Millisecond
