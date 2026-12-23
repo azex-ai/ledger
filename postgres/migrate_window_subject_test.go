@@ -60,7 +60,7 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 	runner, runnerURL := newMigrationRunner(t, admin, raw, "ledger_guard")
 	applyBaselineAsRunner(t, admin, runner, runnerURL)
 
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	// The application pool, online on the migration credential. One connection
 	// is the whole scenario: the deployment shape every `examples/*/main.go`
@@ -76,7 +76,7 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 	assert.Contains(t, err.Error(), "MIGRATE_DATABASE_URL",
 		"and being told what to do about it: a refusal without a remedy is a deploy nobody can unblock")
 
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner),
 		"a refused run must not have arranged anything first")
 
 	var version int
@@ -88,7 +88,49 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 	require.NoError(t, app.Close(ctx))
 	waitForNoSessionsAs(t, admin, runner)
 	require.NoError(t, postgres.Migrate(runnerURL))
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin))
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner))
+}
+
+// The snapshot the tests here compare is of one credential. Other projects'
+// tests on the server grant ledger_owner to roles of their own at any moment.
+// What the credential hands on to another role still has to show.
+func TestLedgerOwnerMembership_SeesOnlyWhatTheCredentialHoldsOrGrants(t *testing.T) {
+	// Not parallel: it changes the server-wide ledger_owner membership.
+	ctx := context.Background()
+	raw := postgrestest.SetupRawDB(t)
+	require.NoError(t, postgres.Migrate(raw))
+	admin, err := pgxpool.New(ctx, raw)
+	require.NoError(t, err)
+	defer admin.Close()
+	runner, runnerURL := newMigrationRunner(t, admin, raw, "ledger_seen")
+	other := pgxIdent(runner + "_other")
+	_, err = admin.Exec(ctx, "CREATE ROLE "+other)
+	require.NoError(t, err)
+	defer func() { // before admin closes
+		_, err := admin.Exec(ctx, "DROP OWNED BY "+other+"; DROP ROLE "+other)
+		assert.NoError(t, err)
+	}()
+
+	before := ledgerOwnerMembership(t, admin, runner)
+	require.Len(t, before, 1, "the membership newMigrationRunner grants")
+
+	_, err = admin.Exec(ctx, "GRANT ledger_owner TO "+other)
+	require.NoError(t, err)
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner), "somebody else's grant to somebody else")
+	_, err = admin.Exec(ctx, "REVOKE ledger_owner FROM "+other)
+	require.NoError(t, err)
+
+	conn, err := pgx.Connect(ctx, runnerURL)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	_, err = conn.Exec(ctx, "GRANT ledger_owner TO "+other)
+	require.NoError(t, err)
+	assert.Len(t, ledgerOwnerMembership(t, admin, runner), 2, "a grant by the credential to another role")
+	_, err = conn.Exec(ctx, "REVOKE ledger_owner FROM "+other)
+	require.NoError(t, err)
+
+	stripLedgerOwnerSetOption(t, admin, runner)
+	assert.NotEqual(t, before, ledgerOwnerMembership(t, admin, runner), "an option of the credential's own membership")
 }
 
 func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing.T) {
@@ -106,7 +148,7 @@ func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing
 	runner, runnerURL := newMigrationRunner(t, admin, raw, "ledger_window")
 	applyBaselineAsRunner(t, admin, runner, runnerURL)
 
-	membersBefore := ledgerOwnerMembership(t, admin)
+	membersBefore := ledgerOwnerMembership(t, admin, runner)
 
 	// The parking brake: migration 003 puts a mutation guard on `currencies`,
 	// and CREATE TRIGGER takes SHARE ROW EXCLUSIVE on its table -- which the
@@ -242,7 +284,7 @@ func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing
 
 	// And the role graph is exactly where it started: whatever Migrate needed
 	// in order to act as ledger_owner, it did not leave any of it behind.
-	assert.Equal(t, membersBefore, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, membersBefore, ledgerOwnerMembership(t, admin, runner),
 		"Migrate must leave pg_auth_members exactly as it found it")
 }
 
@@ -292,11 +334,14 @@ func waitForNoSessionsAs(t *testing.T, admin *pgxpool.Pool, role string) {
 	}, 15*time.Second, 25*time.Millisecond, "a leftover session on %s would make the guard fire for the wrong reason", role)
 }
 
-// ledgerOwnerMembership snapshots every membership row in ledger_owner --
-// member, grantor and all three options -- so a test can assert a Migrate run
-// left the cluster-wide role graph untouched rather than merely "not
-// inheriting", which a residual SET or ADMIN grant would also satisfy.
-func ledgerOwnerMembership(t *testing.T, admin *pgxpool.Pool) []string {
+// ledgerOwnerMembership snapshots every membership row in ledger_owner that
+// credential holds or granted -- member, grantor and all three options -- so a
+// test can assert a Migrate run on it left the role graph untouched rather
+// than merely "not inheriting", which a residual SET or ADMIN grant would also
+// satisfy. Everything Migrate grants, it grants as the credential; the other
+// rows belong to other tests on the server, some of which share no lock with
+// this package.
+func ledgerOwnerMembership(t *testing.T, admin *pgxpool.Pool, credential string) []string {
 	t.Helper()
 	rows, err := admin.Query(context.Background(), `
 		SELECT format('%s <- %s admin=%s inherit=%s set=%s by %s',
@@ -305,9 +350,9 @@ func ledgerOwnerMembership(t *testing.T, admin *pgxpool.Pool) []string {
 		JOIN pg_roles r ON r.oid = am.roleid
 		JOIN pg_roles m ON m.oid = am.member
 		JOIN pg_roles g ON g.oid = am.grantor
-		WHERE r.rolname = 'ledger_owner'
+		WHERE r.rolname = 'ledger_owner' AND $1 IN (m.rolname, g.rolname)
 		ORDER BY 1
-	`)
+	`, credential)
 	require.NoError(t, err)
 	defer rows.Close()
 
