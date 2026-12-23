@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	shanghai = "Asia/Shanghai"
-	newYork  = "America/New_York"
+	shanghai   = "Asia/Shanghai"
+	newYork    = "America/New_York"
+	losAngeles = "America/Los_Angeles"
 
 	hourFormat = "2006-01-02 15h"
 )
@@ -81,26 +82,60 @@ func currentUTCMonth() time.Time {
 // insertEntriesAt writes one balanced journal with created_at at each time.
 func insertEntriesAt(t *testing.T, pool *pgxpool.Pool, at ...time.Time) {
 	t.Helper()
+	post := journalPoster(t, pool)
+	for _, ts := range at {
+		require.NoError(t, pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error { return post(tx, ts) }))
+	}
+}
+
+// journalPoster seeds what a journal refers to and returns a function that
+// writes a balanced one at a given time, journals before journal_entries as
+// LedgerStore does.
+func journalPoster(t *testing.T, pool *pgxpool.Pool) func(pgx.Tx, time.Time) error {
+	t.Helper()
 	ctx := context.Background()
 	currency := postgrestest.InternalID(t, pool, "currencies", postgrestest.SeedCurrency(t, pool, postgrestest.UniqueKey("C"), "C"))
 	class := postgrestest.InternalID(t, pool, "classifications", postgrestest.SeedClassification(t, pool, postgrestest.UniqueKey("c"), "C", "debit", false))
 	journalType := postgrestest.InternalID(t, pool, "journal_types", postgrestest.SeedJournalType(t, pool, postgrestest.UniqueKey("j"), "J"))
-	for _, ts := range at {
-		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			var journal int64
-			if err := tx.QueryRow(ctx, `
-				INSERT INTO journals (journal_type_id, idempotency_key, total_debit, total_credit, metadata, actor_id, source, effective_at, created_at, uid)
-				VALUES ($1, $2, 1, 1, '{}', 0, 'partition-utc', $3, $3, gen_random_uuid()) RETURNING id`,
-				journalType, postgrestest.UniqueKey("partition-utc"), ts).Scan(&journal); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `
-				INSERT INTO journal_entries (journal_id, account_holder, currency_id, classification_id, entry_type, amount, created_at, effective_at)
-				SELECT $1, 1, $2, $3, side, 1, $4, $4 FROM unnest(ARRAY['debit', 'credit']) side`,
-				journal, currency, class, ts)
+	return func(tx pgx.Tx, ts time.Time) error {
+		var journal int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO journals (journal_type_id, idempotency_key, total_debit, total_credit, metadata, actor_id, source, effective_at, created_at, uid)
+			VALUES ($1, $2, 1, 1, '{}', 0, 'partition-utc', $3, $3, gen_random_uuid()) RETURNING id`,
+			journalType, postgrestest.UniqueKey("partition-utc"), ts).Scan(&journal); err != nil {
 			return err
-		}))
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO journal_entries (journal_id, account_holder, currency_id, classification_id, entry_type, amount, created_at, effective_at)
+			SELECT $1, 1, $2, $3, side, 1, $4, $4 FROM unnest(ARRAY['debit', 'credit']) side`,
+			journal, currency, class, ts)
+		return err
 	}
+}
+
+// buildMonths replaces the monthly partitions with consecutive ones from
+// first on, each built in its time zone.
+func buildMonths(t *testing.T, pool *pgxpool.Pool, first time.Time, zones ...string) {
+	t.Helper()
+	dropMonths(t, pool)
+	for i, tz := range zones {
+		m := first.AddDate(0, i, 0)
+		inTimeZone(t, pool, tz, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "SELECT ledger_create_monthly_partition($1, $2, $3)",
+				partitionOf(m), m.Format(time.DateOnly), m.AddDate(0, 1, 0).Format(time.DateOnly))
+			return err
+		})
+	}
+}
+
+func migration037(t *testing.T) (up, down string) {
+	t.Helper()
+	read := func(direction string) string {
+		sql, err := os.ReadFile("sql/migrations/037_partition_bounds_utc." + direction + ".sql")
+		require.NoError(t, err)
+		return string(sql)
+	}
+	return read("up"), read("down")
 }
 
 func dropMonths(t *testing.T, pool *pgxpool.Pool) {
@@ -182,12 +217,7 @@ func TestPartitionFunctions_PinUTC(t *testing.T) {
 // The months are in 2031 so that the expectations are literal; New York
 // changes to summer time on 9 March.
 func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
-	const file = "sql/migrations/037_partition_bounds_utc"
-	up, err := os.ReadFile(file + ".up.sql")
-	require.NoError(t, err)
-	down, err := os.ReadFile(file + ".down.sql")
-	require.NoError(t, err)
-
+	up, down := migration037(t)
 	month := func(m int) time.Time { return time.Date(2031, time.Month(m), 1, 0, 0, 0, 0, time.UTC) }
 	utc := utcBounds(month(1), 4)
 	except := func(changed map[string]string) map[string]string {
@@ -215,6 +245,20 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 		{name: "Shanghai then UTC, the gap closes", tz: [4]string{shanghai, "UTC", "UTC", "UTC"},
 			entries: []time.Time{month(1), month(2)},
 			before:  "2031-02-01 00h 2031-03-01 00h", want: utc},
+		// The gap's entries are in the default partition, where no rebalance
+		// can take them to a month that does not cover them.
+		{name: "Shanghai then UTC, entries in the gap", tz: [4]string{shanghai, "UTC", "UTC", "UTC"},
+			entries: []time.Time{month(2).Add(-8 * time.Hour), month(2).Add(-time.Microsecond), month(2)},
+			before:  "2031-02-01 00h 2031-03-01 00h", want: utc},
+		{name: "UTC then New York, entries in the gap", tz: [4]string{"UTC", newYork, newYork, newYork},
+			entries: []time.Time{month(2).Add(-time.Microsecond), month(2), month(2).Add(5 * time.Hour)},
+			before:  "2031-02-01 05h 2031-03-01 05h", want: utc},
+		{name: "New York then Los Angeles, entries around the gap", tz: [4]string{newYork, losAngeles, losAngeles, losAngeles},
+			entries: []time.Time{month(2).Add(4 * time.Hour), month(2).Add(6 * time.Hour), month(2).Add(8 * time.Hour)},
+			before:  "2031-02-01 08h 2031-03-01 08h",
+			want: except(map[string]string{
+				"journal_entries_y2031m01": "2031-01-01 00h 2031-02-01 05h",
+				"journal_entries_y2031m02": "2031-02-01 05h 2031-03-01 00h"})},
 		// An entry between the old bound and UTC midnight would have to move
 		// to the other month: that bound stays, for both months.
 		{name: "Shanghai, entry on the old bound", tz: [4]string{shanghai, shanghai, shanghai, shanghai},
@@ -233,17 +277,9 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := postgrestest.SetupFreshDB(t) // rebuilds partitions
 			ctx := context.Background()
-			_, err := pool.Exec(ctx, string(down))
+			_, err := pool.Exec(ctx, down)
 			require.NoError(t, err)
-			dropMonths(t, pool)
-			for i, tz := range tc.tz {
-				m := month(i + 1)
-				inTimeZone(t, pool, tz, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, "SELECT ledger_create_monthly_partition($1, $2, $3)",
-						partitionOf(m), m.Format(time.DateOnly), m.AddDate(0, 1, 0).Format(time.DateOnly))
-					return err
-				})
-			}
+			buildMonths(t, pool, month(1), tc.tz[:]...)
 			require.Equal(t, tc.before, partitionBounds(t, pool)["journal_entries_y2031m02"], "test setup")
 			insertEntriesAt(t, pool, tc.entries...)
 
@@ -261,7 +297,7 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 				FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid WHERE h.inhparent = 'journal_entries'::regclass`
 			entriesBefore, catalogueBefore := read(entries), read(catalogue)
 
-			_, err = pool.Exec(ctx, string(up))
+			_, err = pool.Exec(ctx, up)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, partitionBounds(t, pool))
 			assert.Equal(t, entriesBefore, read(entries), "entries must not change")
@@ -269,6 +305,9 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 
 			// The horizon goes on from there, and no instant is uncovered.
 			store := postgres.NewPartitionStore(pool)
+			hasRows, err := store.DefaultPartitionHasRows(ctx)
+			require.NoError(t, err)
+			assert.False(t, hasRows, "entries from a gap are in a month now")
 			_, err = store.EnsureMonthlyPartitions(ctx, month(1), 5)
 			require.NoError(t, err)
 			var instants []time.Time
@@ -278,7 +317,7 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 				}
 			}
 			insertEntriesAt(t, pool, instants...)
-			hasRows, err := store.DefaultPartitionHasRows(ctx)
+			hasRows, err = store.DefaultPartitionHasRows(ctx)
 			require.NoError(t, err)
 			assert.False(t, hasRows, "every instant around a month's start has a monthly partition")
 		})
@@ -289,8 +328,7 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 // had already lapsed. The migration leaves that bound, and the repair in
 // RUNBOOK §11 works.
 func TestMigration037_LapsedHorizonIsLeftToTheRunbook(t *testing.T) {
-	up, err := os.ReadFile("sql/migrations/037_partition_bounds_utc.up.sql")
-	require.NoError(t, err)
+	up, _ := migration037(t)
 	pool := postgrestest.SetupFreshDB(t) // rebuilds partitions
 	ctx := context.Background()
 	dropMonths(t, pool)
@@ -301,7 +339,7 @@ func TestMigration037_LapsedHorizonIsLeftToTheRunbook(t *testing.T) {
 	february := time.Date(2031, 2, 1, 0, 0, 0, 0, time.UTC)
 	insertEntriesAt(t, pool, february)
 
-	_, err = pool.Exec(ctx, string(up))
+	_, err := pool.Exec(ctx, up)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"journal_entries_y2031m01": "2031-01-01 00h 2031-02-01 05h"}, partitionBounds(t, pool))
 	store := postgres.NewPartitionStore(pool)
@@ -316,4 +354,98 @@ func TestMigration037_LapsedHorizonIsLeftToTheRunbook(t *testing.T) {
 	_, err = store.EnsureMonthlyPartitions(ctx, february, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "2031-03-01 00h 2031-04-01 00h", partitionBounds(t, pool)["journal_entries_y2031m03"])
+}
+
+// 037 while the ledger is being written to. A posting transaction holds locks
+// on several of the tables the migration needs, and not always in the same
+// order: a posting writes journals before journal_entries, a balance check
+// reads journal_entries first, and all of them read the reference tables
+// before either. None of that may end in a deadlock, for either side.
+func TestMigration037_WaitsForOpenTransactions(t *testing.T) {
+	up, down := migration037(t)
+	january := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, holds string }{
+		{"wrote journals", "LOCK TABLE journals IN ROW EXCLUSIVE MODE"},
+		{"read journal_entries", "SELECT count(*) FROM journal_entries"},
+		{"read currencies", "SELECT count(*) FROM currencies"},
+		{"read classifications", "SELECT count(*) FROM classifications"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := postgrestest.SetupFreshDB(t) // rebuilds partitions
+			ctx := context.Background()
+			_, err := pool.Exec(ctx, down)
+			require.NoError(t, err)
+			buildMonths(t, pool, january, newYork, newYork)
+			post := journalPoster(t, pool)
+
+			host, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = host.Rollback(ctx) }()
+			_, err = host.Exec(ctx, tc.holds)
+			require.NoError(t, err)
+
+			var migrateErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, migrateErr = pool.Exec(ctx, up)
+			}()
+			waitAnyLockWaiter(t, pool, done)
+
+			require.NoError(t, post(host, january.AddDate(0, 0, 10)), "the open transaction must go on")
+			require.NoError(t, host.Commit(ctx))
+			<-done
+			require.NoError(t, migrateErr)
+			assert.Equal(t, utcBounds(january, 2), partitionBounds(t, pool))
+		})
+	}
+}
+
+// A transaction that never ends: the migration gives up by itself, with
+// nothing changed, and does not block the ledger while it tries.
+func TestMigration037_GivesUpWithoutChanges(t *testing.T) {
+	up, down := migration037(t)
+	const attempts = "v_attempts CONSTANT int := 120;"
+	require.Contains(t, up, attempts)
+	up = strings.Replace(up, attempts, "v_attempts CONSTANT int := 3;", 1)
+
+	pool := postgrestest.SetupFreshDB(t) // rebuilds partitions
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, down)
+	require.NoError(t, err)
+	january := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+	buildMonths(t, pool, january, newYork, newYork)
+	before := partitionBounds(t, pool)
+
+	host, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = host.Rollback(ctx) }()
+	_, err = host.Exec(ctx, "LOCK TABLE journal_entries IN ROW EXCLUSIVE MODE")
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, up)
+	require.ErrorContains(t, err, "ledger: migration 037 could not lock")
+	require.NoError(t, host.Rollback(ctx))
+	assert.Equal(t, before, partitionBounds(t, pool))
+}
+
+// Most databases were built in UTC. There 037 has nothing to move and must
+// not wait for, or hold up, anybody.
+func TestMigration037_TakesNoTableLockOnAUTCDatabase(t *testing.T) {
+	up, _ := migration037(t)
+	pool := postgrestest.SetupDB(t)
+	ctx := context.Background()
+	host, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = host.Rollback(ctx) }()
+	_, err = host.Exec(ctx, "LOCK TABLE currencies, classifications, journals, journal_entries IN ACCESS SHARE MODE")
+	require.NoError(t, err)
+
+	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '1ms'"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, up)
+		return err
+	}))
 }

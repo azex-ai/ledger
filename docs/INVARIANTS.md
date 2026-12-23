@@ -833,8 +833,9 @@ partition boundaries.
   `postgres/sql/migrations/037_partition_bounds_utc.up.sql` sets
   `TimeZone = 'UTC'` on both partition functions and moves the bounds of
   existing months; `migrationConnConfig` (`postgres/migrate.go`) does the same
-  for the months 001 creates. The exception is a bound with an entry between
-  it and UTC midnight: 037 leaves it, and the two months still meet there.
+  for the months 001 creates. The exception is a bound with an entry of a
+  month between it and UTC midnight: 037 leaves it, and the two months still
+  meet there.
 
 **Current state**: monthly partitions are active. The default partition
 remains attached as the catch-all safety net and should always be empty —
@@ -850,7 +851,10 @@ cross-partition read pin in postgres/invariants_test.go. The UTC bounds:
 `postgres.TestMigrate_BaselineMonthsAreUTC`,
 `postgres.TestPartitionFunctions_PinUTC`,
 `postgres.TestMigration037_MovesExistingBoundsToUTC`,
-`postgres.TestMigration037_LapsedHorizonIsLeftToTheRunbook`.
+`postgres.TestMigration037_LapsedHorizonIsLeftToTheRunbook`,
+`postgres.TestMigration037_WaitsForOpenTransactions`,
+`postgres.TestMigration037_GivesUpWithoutChanges`,
+`postgres.TestMigration037_TakesNoTableLockOnAUTCDatabase`.
 
 (F-m7, 2026-09-02 audit: `TestPartitions_RebalanceStrandedDefaultRows` above
 calls `EnsureMonthlyPartitions`, not `RebalanceDefault` -- it was previously

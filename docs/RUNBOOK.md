@@ -1591,13 +1591,22 @@ stranded backlog = every ledger read/write blocks until it commits. If the
 row count above is large, prefer a maintenance window: scale writers down,
 let the partition job run once, scale back up.
 
-### If the next month cannot be created
+### If month bounds are not UTC midnight
 
-Month bounds are UTC midnight (migration 037). `would overlap partition` or
-`no partition of relation "journal_entries_default" found for row` from the
-partition job means a bound that is not. 037 moves the bounds of a database
-built in another time zone, except where an entry lies between the old bound
-and UTC midnight. This lists what is left (no rows = nothing to do):
+Months built in one time zone and extended in another left hours between two
+months uncovered, or overlap. How it shows in the partition job's error, every
+12 hours:
+
+| Message | Meaning |
+|---|---|
+| `no partition of relation "journal_entries" found for row` | Entries fell between two months. They are in `journal_entries_default`: balances, reads and reconciliation are correct, and new months are still created, but the job cannot move them and fails every time |
+| `would overlap partition` | The last month ends after the next one would start |
+
+Migration 037 repairs the first for good: it closes every gap between
+consecutive months and moves the entries into their month. Before 037, leave
+the entries where they are; do not delete or re-post them. This lists bounds
+that are not UTC midnight. Before 037, no rows means it will not touch any
+month or lock any table; after 037, it shows what had to stay:
 
 ```sql
 BEGIN;
@@ -1611,14 +1620,30 @@ ORDER BY 1;
 ROLLBACK;
 ```
 
-Two neighbours that share such a bound are fine. Only the end of the *last*
-month blocks the next one. While the default partition is empty, create that
+A bound stays where an entry of a month lies between it and UTC midnight. Two
+neighbours that share such a bound are fine. Only the end of the *last* month
+blocks the next one. While the default partition is empty, create that
 next month once by hand, as `ledger_owner`, from the end shown to the
 following UTC month start; the worker continues from there:
 
 ```sql
 CREATE TABLE journal_entries_y2031m02 PARTITION OF journal_entries
     FOR VALUES FROM ('2031-02-01 05:00:00+00') TO ('2031-03-01 00:00:00+00');
+```
+
+**037 failed with `could not lock`**: a transaction stayed open on
+`journal_entries`, `journals`, `currencies` or `classifications` for the
+minute and a half it tried. Nothing was applied. Find it, end it, clear the
+dirty mark and migrate again:
+
+```sql
+SELECT pid, state, now() - xact_start AS open_for, left(query, 80)
+FROM pg_stat_activity
+WHERE datname = current_database() AND xact_start IS NOT NULL ORDER BY xact_start;
+
+-- only after that error; check first that it says version 37, dirty
+SELECT version, dirty FROM schema_migrations;
+UPDATE schema_migrations SET version = 36, dirty = false WHERE version = 37 AND dirty;
 ```
 
 ### Archiving old partitions

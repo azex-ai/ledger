@@ -33,12 +33,18 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ### Migration 037 (`037_partition_bounds_utc`): month partitions are UTC
 
-Nothing to change in code. A database whose `journal_entries` months were
-built in a non-UTC session time zone has them detached and re-attached with
-UTC bounds: `journal_entries` is locked (ACCESS EXCLUSIVE) while those months
-are scanned, so run it when writers can wait. A database built in UTC is not
-touched beyond two function settings. RUNBOOK §11 has the query that lists
-bounds the migration had to leave.
+Nothing to change in code. On a database built in UTC it changes two function
+settings and locks no table. RUNBOOK §11 has the query that tells which one
+yours is.
+
+A database whose `journal_entries` months were built in a non-UTC session time
+zone has them detached and re-attached with UTC bounds. `journal_entries`,
+`journals`, `currencies` and `classifications` are locked (ACCESS EXCLUSIVE)
+while those months are scanned: reads and writes wait, so pick a quiet moment.
+Open transactions do not deadlock with it. It retries for about a minute and a
+half to get the locks, then fails with `ledger: migration 037 could not lock`
+and nothing changed; the database is marked dirty at 37, and the error's hint
+says how to go on.
 
 ### Go modules and workspace
 
