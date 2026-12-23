@@ -13,6 +13,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# In a Claude session the whole check takes one test slot, like azex-server's make targets; the go
+# commands below then run inside it. The delivery gate and wt integrate already hold one.
+if [ "${CLAUDECODE:-}" = 1 ] && [ -z "${TEST_SLOT_HELD:-}" ]; then
+	exec test-slot run --label "ledger gate-changed" -- bash scripts/gate-changed.sh "$@"
+fi
+
 MODULE=github.com/azex-ai/ledger
 PATTERNS=(./... ./chains/evm/... ./anchors/r2/... ./anchors/r2/internal/s3test/...)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ledger-gate.XXXXXX")
