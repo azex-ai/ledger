@@ -30,6 +30,7 @@ import (
 // leaves a stray role, sequence, or trigger behind will not fail here, it will
 // fail the next time someone migrates up.
 func TestMigrations_FullDownChainAndReapply(t *testing.T) {
+	t.Parallel()
 	// Keep a normal fixture alive throughout the destructive roundtrip. Its
 	// ledger_owner dependency makes a regression to SetupRawDB fail at DROP
 	// ROLE deterministically, even when no other package happens to run.

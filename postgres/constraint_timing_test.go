@@ -230,6 +230,7 @@ func deferrableTriggerNames(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 // balance guard, by name -- not by some unrelated error that happens to look
 // like a refusal.
 func TestBalanceGuard_RefusedUnderEveryConstraintTiming(t *testing.T) {
+	t.Parallel()
 	env := newBalanceAttackEnv(t, postgrestest.SetupDB(t), "n1-timing-battery-not-a-real-secret") //nolint:gosec
 
 	timings := []struct{ label, stmt string }{
@@ -276,6 +277,7 @@ func TestBalanceGuard_RefusedUnderEveryConstraintTiming(t *testing.T) {
 // reader looking at the O(N^2) aggregate has every reason to want the skip
 // back.
 func TestBalanceGuard_TheSkipIsWhatMadeTimingMatter(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t)                                        // replaces guard functions and triggers
 	env := newBalanceAttackEnv(t, pool, "n1-reverse-confirm-not-a-real-secret") //nolint:gosec
 
@@ -375,6 +377,7 @@ func TestBalanceGuard_TheSkipIsWhatMadeTimingMatter(t *testing.T) {
 // The direction is what matters: turning the knob makes honest writes fail,
 // never dishonest ones succeed.
 func TestBalanceGuard_ImmediateModeRefusesHonestMultiStatementPosting(t *testing.T) {
+	t.Parallel()
 	env := newBalanceAttackEnv(t, postgrestest.SetupDB(t), "n1-immediate-honest-not-a-real-secret") //nolint:gosec
 
 	conn, err := env.appPool.Acquire(env.ctx)
@@ -405,6 +408,7 @@ func TestBalanceGuard_ImmediateModeRefusesHonestMultiStatementPosting(t *testing
 // one above: the default mode -- the only one anything in this library uses --
 // is untouched, including a journal composed one statement at a time.
 func TestBalanceGuard_DeferredModeStillPostsHonestJournals(t *testing.T) {
+	t.Parallel()
 	env := newBalanceAttackEnv(t, postgrestest.SetupDB(t), "n1-deferred-honest-not-a-real-secret") //nolint:gosec
 
 	entries := make([]core.EntryInput, 0, 12)

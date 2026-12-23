@@ -18,6 +18,7 @@ import (
 // and effective_at defaults to "now" (write time) when the caller doesn't
 // supply one.
 func TestLedgerStore_PostJournal_EffectiveAt_DefaultsToNow(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -53,6 +54,7 @@ func TestLedgerStore_PostJournal_EffectiveAt_DefaultsToNow(t *testing.T) {
 // I-14: a backdated effective_at is accepted (retroactive posting) and is
 // persisted verbatim on both the journal and its entries.
 func TestLedgerStore_PostJournal_EffectiveAt_Backdated(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -97,6 +99,7 @@ func TestLedgerStore_PostJournal_EffectiveAt_Backdated(t *testing.T) {
 // I-14 / §1: effective_at more than the clock-skew tolerance in the future is
 // rejected with ErrInvalidInput. Scheduled posting is a different feature.
 func TestLedgerStore_PostJournal_EffectiveAt_RejectsFarFuture(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -125,6 +128,7 @@ func TestLedgerStore_PostJournal_EffectiveAt_RejectsFarFuture(t *testing.T) {
 // inherit the original journal's effective_at. This is the standard
 // close-then-correct pattern (fix lands in the current open period).
 func TestLedgerStore_ReverseJournal_EffectiveAt_DoesNotInheritOriginal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -161,6 +165,7 @@ func TestLedgerStore_ReverseJournal_EffectiveAt_DoesNotInheritOriginal(t *testin
 // entry posted "today" must be visible in a snapshot cutoff between its
 // effective_at and its created_at.
 func TestRollupAdapter_ListBalancesAt_UsesEffectiveAt(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	adapter := postgres.NewRollupAdapter(pool)

@@ -175,6 +175,7 @@ func (fx reversalChainFixture) balance(t *testing.T, ctx context.Context) decima
 // the read-side check existed, the full reversal below returned nil and
 // reversed 50 of 100.
 func TestReverseJournalFraction_RefusesACorruptReversalChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 
@@ -215,6 +216,7 @@ func TestReverseJournalFraction_RefusesACorruptReversalChain(t *testing.T) {
 // must never happen -- and is asserted here -- is this call succeeding with a
 // short reversal.
 func TestReverseJournal_RefusesACorruptReversalChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 	forgedUID := fx.forgeLinkedJournal(t, ctx, postgrestest.UniqueKey("rc-forged-full"), fx.netZeroLegs())
@@ -242,6 +244,7 @@ func TestReverseJournal_RefusesACorruptReversalChain(t *testing.T) {
 // in depth over a diagnostic, not a hole being closed -- recorded as such so
 // nobody later reads this pin as evidence of a money-path fix.
 func TestReverseJournalFraction_RefusesAnOverReversedChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 	system := core.SystemAccountHolder(fx.holder)
@@ -268,6 +271,7 @@ func TestReverseJournalFraction_RefusesAnOverReversedChain(t *testing.T) {
 // read-side pins would notice -- one release too late, with the row already
 // in the table.
 func TestPostJournal_StillRefusesTheForgeryOnTheWayIn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 
@@ -297,6 +301,7 @@ func TestPostJournal_StillRefusesTheForgeryOnTheWayIn(t *testing.T) {
 // multi-step reversal into an error. Two honest halves, posted through the
 // library, and the second one has to see the first as history.
 func TestReverseJournalFraction_HonestPartialChainStillReverses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 
@@ -330,6 +335,7 @@ func TestReverseJournalFraction_HonestPartialChainStillReverses(t *testing.T) {
 // looks. Here nothing is posted after the forgery at all -- the scan is run
 // straight against the table.
 func TestCorruptReversalLinks_FindsTheForgedLink(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 	adapter := postgres.NewReconcileAdapter(fx.pool)
@@ -371,6 +377,7 @@ func TestCorruptReversalLinks_FindsTheForgedLink(t *testing.T) {
 // TestCorruptReversalLinks_FindsAnOverReversedChain covers the other
 // violation, and pins the deliberate choice not to name a journal for it.
 func TestCorruptReversalLinks_FindsAnOverReversedChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 	adapter := postgres.NewReconcileAdapter(fx.pool)
@@ -401,6 +408,7 @@ func TestCorruptReversalLinks_FindsAnOverReversedChain(t *testing.T) {
 // false-positive guard. A check that fires on legitimate partial reversals
 // would be turned off within a week, and then it protects nothing.
 func TestCorruptReversalLinks_HonestPartialReversalsAreNotFindings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fx := seedReversalChainFixture(t, ctx)
 	adapter := postgres.NewReconcileAdapter(fx.pool)

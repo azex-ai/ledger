@@ -20,6 +20,7 @@ const (
 )
 
 func TestDepositAddressStore_EnsureAddress_Idempotent(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositAddressStore(pool)
@@ -45,6 +46,7 @@ func TestDepositAddressStore_EnsureAddress_Idempotent(t *testing.T) {
 }
 
 func TestDepositAddressStore_GetByAddress_ChecksumNormalizes(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositAddressStore(pool)
@@ -77,6 +79,7 @@ func TestDepositAddressStore_GetByAddress_ChecksumNormalizes(t *testing.T) {
 }
 
 func TestDepositAddressStore_GetByAddress_NotFound(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositAddressStore(pool)
@@ -89,6 +92,7 @@ func TestDepositAddressStore_GetByAddress_NotFound(t *testing.T) {
 }
 
 func TestDepositAddressStore_ListAddresses(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositAddressStore(pool)
@@ -112,6 +116,7 @@ func TestDepositAddressStore_ListAddresses(t *testing.T) {
 }
 
 func TestDepositAddressStore_EnsureAddress_InvalidInput(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositAddressStore(pool)

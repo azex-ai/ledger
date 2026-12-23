@@ -138,6 +138,7 @@ func readBlockedMutations(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 // the guard triggers are back on for the UPDATE / DELETE that follows,
 // which is what the assertion is about.
 func TestAppendOnlyGuards_EveryTriggerRefusesItsMutation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 

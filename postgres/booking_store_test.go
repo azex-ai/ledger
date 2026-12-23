@@ -16,6 +16,7 @@ import (
 )
 
 func TestBookingStore_CreateExpiryAndConcurrentReplay(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -94,6 +95,7 @@ func TestBookingStore_CreateExpiryAndConcurrentReplay(t *testing.T) {
 }
 
 func TestBookingStore_ListExpiredBookings_IncludesRetryableFailed(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -145,6 +147,7 @@ func TestBookingStore_ListExpiredBookings_IncludesRetryableFailed(t *testing.T) 
 }
 
 func TestBookingStore_ListExpiredBookings_ExcludesCustomTerminalState(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -196,6 +199,7 @@ func TestBookingStore_ListExpiredBookings_ExcludesCustomTerminalState(t *testing
 }
 
 func TestBookingStore_CreateBooking_IdempotentPayloadMismatch(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -257,6 +261,7 @@ func TestBookingStore_CreateBooking_IdempotentPayloadMismatch(t *testing.T) {
 // lifecycle.CanTransition(current, ToStatus) == false and returns
 // ErrInvalidTransition -- indistinguishable from a genuine invalid request.
 func TestBookingStore_Transition_IdempotencyKey_SurvivesForwardProgress(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -365,6 +370,7 @@ func TestBookingStore_Transition_IdempotencyKey_SurvivesForwardProgress(t *testi
 // apply for real: two distinct events, and the booking is not stuck on the
 // first cycle's outcome.
 func TestBookingStore_Transition_RevisitingSameStatus_DistinctKeysDoNotCollide(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

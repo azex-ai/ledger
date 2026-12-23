@@ -17,6 +17,7 @@ import (
 // Trial balance: total debit must equal total credit (§2 "试算平衡表" check),
 // and each row's Net must respect the classification's normal side.
 func TestTrialBalanceStore_Balanced(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	tbStore := postgres.NewTrialBalanceStore(pool)
@@ -64,6 +65,7 @@ func TestTrialBalanceStore_Balanced(t *testing.T) {
 // relative to a not-yet-effective retroactive posting must exclude it if
 // as_of predates effective_at.
 func TestTrialBalanceStore_AsOf_UsesEffectiveAt(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	tbStore := postgres.NewTrialBalanceStore(pool)

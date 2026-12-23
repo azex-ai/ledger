@@ -13,6 +13,7 @@ import (
 )
 
 func TestClassificationStore_CRUD(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewClassificationStore(pool)
 	ctx := context.Background()
@@ -58,6 +59,7 @@ func TestClassificationStore_CRUD(t *testing.T) {
 }
 
 func TestClassificationStore_CreateWithLifecycle(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewClassificationStore(pool)
 	ctx := context.Background()
@@ -83,6 +85,7 @@ func TestClassificationStore_CreateWithLifecycle(t *testing.T) {
 }
 
 func TestJournalTypeStore_CRUD(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewClassificationStore(pool)
 	ctx := context.Background()
@@ -120,6 +123,7 @@ func TestJournalTypeStore_CRUD(t *testing.T) {
 // journal type off HolderTxKindNone (not restricted to that direction only,
 // unlike SetBalanceRole).
 func TestJournalTypeStore_HolderKind(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewClassificationStore(pool)
 	ctx := context.Background()
@@ -165,6 +169,7 @@ func TestJournalTypeStore_HolderKind(t *testing.T) {
 }
 
 func TestCurrencyStore_CRUD(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewCurrencyStore(pool)
 	ctx := context.Background()
@@ -209,6 +214,7 @@ func TestCurrencyStore_CRUD(t *testing.T) {
 // bound (I-16): CurrencyInput.Validate rejects anything outside [0, 18]
 // before a query is even issued.
 func TestCurrencyStore_CreateCurrency_RejectsInvalidExponent(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewCurrencyStore(pool)
 	ctx := context.Background()
@@ -226,6 +232,7 @@ func TestCurrencyStore_CreateCurrency_RejectsInvalidExponent(t *testing.T) {
 // a legitimate, distinct value from "not specified" — not silently coerced
 // to the loosest default.
 func TestCurrencyStore_CreateCurrency_ExponentZero(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewCurrencyStore(pool)
 	ctx := context.Background()
@@ -236,6 +243,7 @@ func TestCurrencyStore_CreateCurrency_ExponentZero(t *testing.T) {
 }
 
 func TestTemplateStore_CRUD(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	tmplStore := postgres.NewTemplateStore(pool)
 	ctx := context.Background()
@@ -279,6 +287,7 @@ func TestTemplateStore_CRUD(t *testing.T) {
 }
 
 func TestTemplateStore_RejectsEmptyLines(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	tmplStore := postgres.NewTemplateStore(pool)
 	ctx := context.Background()

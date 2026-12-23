@@ -34,6 +34,7 @@ import (
 
 // TestJournals_RejectsNaNTotals pins migration 018 on journals.
 func TestJournals_RejectsNaNTotals(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -69,6 +70,7 @@ func TestJournals_RejectsNaNTotals(t *testing.T) {
 // partition, and with a definition that actually tests for NaN. CHECK (true)
 // under the same name is red here.
 func TestNaNConstraintsExistWithTheRightDefinition(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -136,6 +138,7 @@ func TestNaNConstraintsExistWithTheRightDefinition(t *testing.T) {
 // which is what distinguishes "the CHECK is gone" from "something else
 // refused the insert" (m-7).
 func TestJournalEntries_RejectsNaNAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	fx := seedNaNFixture(t, ctx, pool)
@@ -160,6 +163,7 @@ func TestJournalEntries_RejectsNaNAmount(t *testing.T) {
 // account_policies). Migration 018 covers every NUMERIC column in the
 // schema; these are the three an application credential can write directly.
 func TestReservationsAndBookings_RejectNaNAmounts(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	fx := seedNaNFixture(t, ctx, pool)
@@ -195,6 +199,7 @@ func TestReservationsAndBookings_RejectNaNAmounts(t *testing.T) {
 // store, the same one service.VerifyLedger's journal sampling uses -- not a
 // direct call to the converter.
 func TestJournalRead_NaNAmountIsAnErrorNotAPanic(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // drops check constraints
 	ctx := context.Background()
 	fx := seedNaNFixture(t, ctx, pool)
@@ -241,6 +246,7 @@ func TestJournalRead_NaNAmountIsAnErrorNotAPanic(t *testing.T) {
 // "already done, here is the original result" instead of ErrConflict. The
 // idempotency comparison must fail closed instead.
 func TestBookingIdempotency_UnparseableStoredMetadataConflicts(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	fx := seedNaNFixture(t, ctx, pool)
@@ -346,6 +352,7 @@ func seedNaNFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) nanFi
 // the application-credential half of that assertion needs a pin, or the
 // comment is just prose again.
 func TestJournalsGuard_MetadataIsNotUpdatable(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	fx := seedNaNFixture(t, ctx, pool)

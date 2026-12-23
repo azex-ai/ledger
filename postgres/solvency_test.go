@@ -42,6 +42,7 @@ import (
 //	Liability (fixed)  = main_wallet(395) + locked(0) = 395
 //	Margin  (fixed)    = 395 - 395 = 0  =>  Solvent = true
 func TestSolvencyCheck_WithdrawFee_DoesNotManufactureDeficit(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -165,6 +166,7 @@ type solvencyCase struct {
 }
 
 func TestPresetSolvency_EveryShippedTemplate(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -397,6 +399,7 @@ func TestPresetSolvency_EveryShippedTemplate(t *testing.T) {
 // classification anything else got Custodial=0 and permanent insolvency with
 // no error and no hint that a naming assumption existed at all.
 func TestSolvencyCheck_CustodialScopeMustMatchSomething(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

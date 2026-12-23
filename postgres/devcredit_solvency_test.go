@@ -24,6 +24,7 @@ import (
 // it booked against custodial, both sides of the report would move together
 // and an insolvent platform would report a healthy margin.
 func TestDevCredit_SolvencyShortfallEqualsDevCreditBalance(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -105,6 +106,7 @@ func TestDevCredit_SolvencyShortfallEqualsDevCreditBalance(t *testing.T) {
 // the holder's available bucket rather than a pending/locked one — the whole
 // point of the facility is that it drives real downstream flows.
 func TestDevCredit_CreditedFundsAreSpendable(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -142,6 +144,7 @@ func TestDevCredit_CreditedFundsAreSpendable(t *testing.T) {
 // TestDevCredit_InstallIsIdempotent pins that a deployment which installs the
 // bundle on every boot does not accumulate duplicate metadata rows.
 func TestDevCredit_InstallIsIdempotent(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

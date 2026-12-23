@@ -29,6 +29,7 @@ import (
 // "the reconciler and the balance reader describe the same position the same
 // way" is the property that has to hold.
 func TestSettlementNettingViolations_ReportsTheSameSignAsGetBalance(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

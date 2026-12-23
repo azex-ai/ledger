@@ -18,6 +18,7 @@ import (
 )
 
 func TestReserverStore_Reserve_Settle(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -58,6 +59,7 @@ func TestReserverStore_Reserve_Settle(t *testing.T) {
 }
 
 func TestReserverStore_Reserve_Release(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -85,6 +87,7 @@ func TestReserverStore_Reserve_Release(t *testing.T) {
 }
 
 func TestReserverStore_Reserve_Idempotent(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -111,6 +114,7 @@ func TestReserverStore_Reserve_Idempotent(t *testing.T) {
 }
 
 func TestReserverStore_Reserve_IdempotentPayloadMismatch(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -151,6 +155,7 @@ func TestReserverStore_Reserve_IdempotentPayloadMismatch(t *testing.T) {
 // the available balance must not both succeed") -- that is
 // TestReserverStore_Reserve_Concurrent_RejectsOverCommit below.
 func TestReserverStore_Reserve_Concurrent(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -229,6 +234,7 @@ func TestReserverStore_Reserve_Concurrent(t *testing.T) {
 // participants don't reliably hit the window) -- that gap in what a
 // concurrent test can actually prove is exactly what this test closes.
 func TestReserverStore_Reserve_Concurrent_RejectsOverCommit(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -300,6 +306,7 @@ func TestReserverStore_Reserve_Concurrent_RejectsOverCommit(t *testing.T) {
 // replay; and a replayed key with a different amount is ErrConflict, never
 // a silent success.
 func TestReserverStore_Settle_IdempotentReplay(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -351,6 +358,7 @@ func TestReserverStore_Settle_IdempotentReplay(t *testing.T) {
 }
 
 func TestReserverStore_HeldAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -429,6 +437,7 @@ func reservationRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, reser
 }
 
 func TestReserverStore_Settle_ZeroAmountRejected(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -452,6 +461,7 @@ func TestReserverStore_Settle_ZeroAmountRejected(t *testing.T) {
 }
 
 func TestReserverStore_Settle_NegativeAmountRejected(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -481,6 +491,7 @@ func TestReserverStore_Settle_NegativeAmountRejected(t *testing.T) {
 // DB already enforces this via chk_settled_lte_reserved — this test pins the
 // Go-level fail-fast check added in front of that constraint.
 func TestReserverStore_Settle_ExceedsReservedRejected(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -513,6 +524,7 @@ func TestReserverStore_Settle_ExceedsReservedRejected(t *testing.T) {
 // Settling for exactly the reserved amount (the boundary, not over) must
 // still succeed.
 func TestReserverStore_Settle_ExactReservedAmountAccepted(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -549,6 +561,7 @@ func TestReserverStore_Settle_ExactReservedAmountAccepted(t *testing.T) {
 // returns the original success; the same key reused against a DIFFERENT
 // reservation is ErrConflict.
 func TestReserverStore_Release_IdempotentReplay(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))
@@ -594,6 +607,7 @@ func TestReserverStore_Release_IdempotentReplay(t *testing.T) {
 // a bare reservationUID and a lost-response retry of a successful call
 // landed on ErrInvalidTransition (settled is terminal).
 func TestReserverStore_FinalizeSettlement_IdempotentReplay(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	store := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))

@@ -33,6 +33,7 @@ import (
 // still pass core.VerifyJournalAuth once read back through Postgres's
 // TIMESTAMPTZ column, which can only ever persist microsecond precision.
 func TestPostJournal_SignedAtSubMicrosecondEffectiveAtStillVerifies(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

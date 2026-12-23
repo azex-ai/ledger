@@ -58,6 +58,7 @@ func beginRawJournal(t *testing.T, pool *pgxpool.Pool, ctx context.Context, f vb
 }
 
 func TestPostJournal_InsertConflictWithLockBypassingWriterResolvesIdempotently(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		holder  int64
@@ -100,6 +101,7 @@ func TestPostJournal_InsertConflictWithLockBypassingWriterResolvesIdempotently(t
 }
 
 func TestReserve_InsertConflictWithLockBypassingWriterResolvesIdempotently(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		holder  int64

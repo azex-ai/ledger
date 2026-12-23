@@ -71,6 +71,7 @@ import (
 )
 
 func TestMigrate_InstallsUnderNonSuperuserBootstrapCredential(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 	raw := postgrestest.SetupRawDB(t)
 

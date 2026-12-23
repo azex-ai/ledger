@@ -37,6 +37,7 @@ import (
 // Falsification: drop normalizeStoreError from the row-lock error path of the
 // entry point under test; its ErrorIs assertion fails.
 func TestRowLock_DeadlockVictimIsTransient(t *testing.T) {
+	t.Parallel()
 	const cycleLock = 8_861_224_021
 	const class = "row_lock_transient"
 

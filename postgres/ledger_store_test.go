@@ -15,6 +15,7 @@ import (
 )
 
 func TestLedgerStore_PostJournal_Balanced(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -43,6 +44,7 @@ func TestLedgerStore_PostJournal_Balanced(t *testing.T) {
 }
 
 func TestLedgerStore_PostJournal_Idempotent(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -71,6 +73,7 @@ func TestLedgerStore_PostJournal_Idempotent(t *testing.T) {
 }
 
 func TestLedgerStore_PostJournal_ConcurrentSameKey(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -118,6 +121,7 @@ func TestLedgerStore_PostJournal_ConcurrentSameKey(t *testing.T) {
 }
 
 func TestLedgerStore_PostJournal_IdempotentPayloadMismatch(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -153,6 +157,7 @@ func TestLedgerStore_PostJournal_IdempotentPayloadMismatch(t *testing.T) {
 }
 
 func TestLedgerStore_PostJournal_Unbalanced(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -176,6 +181,7 @@ func TestLedgerStore_PostJournal_Unbalanced(t *testing.T) {
 }
 
 func TestLedgerStore_GetBalance(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -208,6 +214,7 @@ func TestLedgerStore_GetBalance(t *testing.T) {
 }
 
 func TestLedgerStore_GetBalance_MultipleJournals(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -236,6 +243,7 @@ func TestLedgerStore_GetBalance_MultipleJournals(t *testing.T) {
 }
 
 func TestLedgerStore_GetBalances(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -281,6 +289,7 @@ func TestLedgerStore_GetBalances(t *testing.T) {
 }
 
 func TestLedgerStore_ReverseJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -312,6 +321,7 @@ func TestLedgerStore_ReverseJournal(t *testing.T) {
 }
 
 func TestLedgerStore_ReverseJournal_AlreadyReversed(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -340,6 +350,7 @@ func TestLedgerStore_ReverseJournal_AlreadyReversed(t *testing.T) {
 }
 
 func TestLedgerStore_ExecuteTemplate(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	tmplStore := postgres.NewTemplateStore(pool)

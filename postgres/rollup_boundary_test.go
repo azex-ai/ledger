@@ -31,6 +31,7 @@ import (
 // computed balance equals the true sum of all entries. A double-count (>=) or
 // under-count (split snapshot) would make GetBalance diverge from the sum.
 func TestRollup_BoundarySemanticsAcrossConsecutiveRollups(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

@@ -279,6 +279,7 @@ func analyze(pool *pgxpool.Pool, tables ...string) error {
 // fixtures (a 10.0x ratio, i.e. purely a function of history) against a
 // five-entry delta.
 func TestBalanceRead_CostDoesNotGrowWithHistory(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 
 	sql, params := generatedQuery(t, "sqlcgen/checkpoints.sql.go", "listComputedBalancesForHolders")
@@ -354,6 +355,7 @@ func TestBalanceRead_CostDoesNotGrowWithHistory(t *testing.T) {
 // equal `SUM(all entries)`), so it holds any rewrite of the read path to the
 // ledger's own arithmetic rather than to its predecessor's output.
 func TestBalanceRead_AgreesWithEntriesOnlyRecompute(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 	ctx := context.Background()
 	store := postgres.NewLedgerStore(pool)
@@ -444,6 +446,7 @@ func TestBalanceRead_AgreesWithEntriesOnlyRecompute(t *testing.T) {
 // baseline (2,640 journals) reads 111 with the index and 320 without, so both
 // assertions fail whether the index goes before the baseline or after it.
 func TestListHolderTransactions_PageCostDoesNotGrowWithTheTable(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // adds past monthly partitions
 
 	sql, params := generatedQuery(t, "sqlcgen/holder.sql.go", "listHolderTransactionRows")

@@ -85,6 +85,7 @@ func seedBreakdownFixture(t *testing.T) (breakdownFixture, context.Context) {
 // pending = Σ role=pending, total = available + locked + pending.
 // Role-less classifications (fee_expense) appear nowhere.
 func TestGetBalanceBreakdown_RolesPlusHolds(t *testing.T) {
+	t.Parallel()
 	fx, ctx := seedBreakdownFixture(t)
 
 	// Hold 20 via a reservation.
@@ -111,6 +112,7 @@ func TestGetBalanceBreakdown_RolesPlusHolds(t *testing.T) {
 // Pending deposits, journal-locked funds, and role-less classifications are
 // not reservable.
 func TestReserve_AvailableBasisExcludesPendingLockedAndRoleless(t *testing.T) {
+	t.Parallel()
 	fx, ctx := seedBreakdownFixture(t)
 
 	// available base is 65 (100 − 30 locked − 5 fee). Total across all
@@ -138,6 +140,7 @@ func TestReserve_AvailableBasisExcludesPendingLockedAndRoleless(t *testing.T) {
 // anything — the exact double-spend M2 flagged: reserve against a deposit
 // that later gets cancelled.
 func TestReserve_PendingOnlyBalanceNotReservable(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledger := postgres.NewLedgerStore(pool)
 	reserver := postgres.NewReserverStore(pool, ledger, postgres.NewVerifiedBalanceStore(pool, nil))

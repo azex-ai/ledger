@@ -33,6 +33,7 @@ import (
 // §1: that "fix" protects CI's clock, not the cluster the invariant is
 // actually about).
 func TestMigrate_ConcurrentAcrossDatabases(t *testing.T) {
+	// Not parallel: it holds or contends for the server-wide migration lock, polled every 2 s.
 	const n = 8
 
 	// Warm the cluster's roles up first, sequentially, against a throwaway

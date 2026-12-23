@@ -22,6 +22,7 @@ import (
 // path (I-16): a JPY-like currency with exponent=0 must reject any entry
 // carrying fractional units.
 func TestPrecision_PostJournal_RejectsOverPrecisionAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -51,6 +52,7 @@ func TestPrecision_PostJournal_RejectsOverPrecisionAmount(t *testing.T) {
 // reject valid whole-unit amounts — the check is about decimal places, not a
 // blanket rejection of the currency.
 func TestPrecision_PostJournal_AcceptsWholeYen(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -82,6 +84,7 @@ func TestPrecision_PostJournal_AcceptsWholeYen(t *testing.T) {
 // default to exponent=18 and must keep accepting the fractional amounts the
 // rest of the test suite already relies on.
 func TestPrecision_PostJournal_DefaultExponentStillAllowsFractionalAmounts(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -111,6 +114,7 @@ func TestPrecision_PostJournal_DefaultExponentStillAllowsFractionalAmounts(t *te
 // path, which does not flow through PostJournal and therefore needs its own
 // enforcement point (see postgres/reserver_store.go).
 func TestPrecision_Reserve_RejectsOverPrecisionAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -133,6 +137,7 @@ func TestPrecision_Reserve_RejectsOverPrecisionAmount(t *testing.T) {
 // TestPrecision_Reserve_AcceptsWholeYen mirrors
 // TestPrecision_PostJournal_AcceptsWholeYen for the Reserve path.
 func TestPrecision_Reserve_AcceptsWholeYen(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -173,6 +178,7 @@ func TestPrecision_Reserve_AcceptsWholeYen(t *testing.T) {
 // regression guard confirming that composition still enforces I-16 rather
 // than bypassing it via a different code path.
 func TestPrecision_Pending_RejectsOverPrecisionAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -198,6 +204,7 @@ func TestPrecision_Pending_RejectsOverPrecisionAmount(t *testing.T) {
 // TestPrecision_Booking_RejectsOverPrecisionAmount pins I-16 on the booking
 // write path — booking amounts feed reporting and settlement math.
 func TestPrecision_Booking_RejectsOverPrecisionAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	bookings := postgres.NewBookingStore(pool)
@@ -238,6 +245,7 @@ func TestPrecision_Booking_RejectsOverPrecisionAmount(t *testing.T) {
 // currency with a code that is visibly different from its uid (uids are
 // UUIDs) and assert the code -- not another copy of the uid -- appears.
 func TestPrecision_PostJournal_ErrorMessageIncludesRealCurrencyCode(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -268,6 +276,7 @@ func TestPrecision_PostJournal_ErrorMessageIncludesRealCurrencyCode(t *testing.T
 // TestPrecision_SettlePartial_RejectsOverPrecisionAmount pins I-16 on the
 // partial-settlement increment.
 func TestPrecision_SettlePartial_RejectsOverPrecisionAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

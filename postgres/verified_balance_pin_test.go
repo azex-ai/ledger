@@ -140,6 +140,7 @@ func insertForgedBalancedJournal(t testing.TB, pool *pgxpool.Pool, ctx context.C
 // find, so it is a DEFINED zero, not UNDEFINED -- even with no
 // core.AuthVerifier configured at all.
 func TestVerifiedBalance_ZeroContributingJournalsIsDefinedZero(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -156,6 +157,7 @@ func TestVerifiedBalance_ZeroContributingJournalsIsDefinedZero(t *testing.T) {
 // does -- the authorization gate does not change the arithmetic, only
 // whether the ledger will vouch for it.
 func TestVerifiedBalance_AllAuthorizedMatchesRecompute(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -194,6 +196,7 @@ func TestVerifiedBalance_AllAuthorizedMatchesRecompute(t *testing.T) {
 // below; this test's job is simply "any unauthorized contributor at all ->
 // UNDEFINED", the simplest possible case.
 func TestVerifiedBalance_UnauthorizedContributingJournalIsUndefined(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -223,6 +226,7 @@ func TestVerifiedBalance_UnauthorizedContributingJournalIsUndefined(t *testing.T
 // would report the full deposit amount as available, when the true
 // recomputed balance is zero.
 func TestVerifiedBalance_UnauthorizedReversalNeverInflatesBalance(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -291,6 +295,7 @@ func journalIDOf(t testing.TB, pool *pgxpool.Pool, ctx context.Context, uid stri
 // RequireVerifiedBalance branch in (*ReserverStore).Reserve to see this go
 // red.
 func TestReserve_RequireVerifiedBalance_RejectsWhenUnauthorizedJournalExists(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -335,6 +340,7 @@ func TestReserve_RequireVerifiedBalance_RejectsWhenUnauthorizedJournalExists(t *
 // ordinary, fully signed account -- RequireVerifiedBalance is not a
 // stricter amount check, only an authorization check.
 func TestReserve_RequireVerifiedBalance_AllowsWhenEverythingSigned(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -378,6 +384,7 @@ func TestReserve_RequireVerifiedBalance_AllowsWhenEverythingSigned(t *testing.T)
 // reservation off checkpoint + delta. Reverting reserveWithQueries to
 // roleSums[available] makes the middle assertion below go green-to-red.
 func TestReserve_RequireVerifiedBalance_RejectsInflatedCheckpoint(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -465,6 +472,7 @@ func (v *countingVerifier) Verify(ctx context.Context, digest, signature []byte,
 // assertion is the point: the guard must fire before the verifier is
 // consulted, not after.
 func TestVerifiedBalance_TxBoundStoreFailsClosed(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -572,6 +580,7 @@ func waitForBlockedAdvisoryLock(ctx context.Context, pool *pgxpool.Pool) error {
 // Delete the min() -- use *verifiedAvailableBase directly -- and step 4
 // reserves 500 against a balance of 50.
 func TestReserve_RequireVerifiedBalance_RechecksUnderLock(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

@@ -28,6 +28,7 @@ import (
 // makes this red: the first assertion catches the direction, the second
 // catches a cursor that walks the wrong way.
 func TestListJournals_CursorOrderIsNewestFirst(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -110,6 +111,7 @@ func TestListJournals_CursorOrderIsNewestFirst(t *testing.T) {
 // red: the first assertion catches a page larger than the limit, the second
 // catches a cursor that does not advance.
 func TestListHolderHolds_IsBounded(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

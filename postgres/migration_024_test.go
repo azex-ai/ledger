@@ -53,6 +53,7 @@ func ledgerAppPool(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *pgxpo
 // No migration accompanies this test: verified, not reproducible, not fixed
 // (contract §3 rule 5).
 func TestBalanceRolePromotion_RefusedForLedgerApp(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	app := ledgerAppPool(t, ctx, pool) //nolint:gosec // test-only credential
@@ -98,6 +99,7 @@ func TestBalanceRolePromotion_RefusedForLedgerApp(t *testing.T) {
 // chain height, which the anchor catches up to on its own -- a false red that
 // heals instead of one that has to be surgically removed.
 func TestMigration024_AnchorObservationsAreOwnerWritten(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	app := ledgerAppPool(t, ctx, pool) //nolint:gosec // test-only credential

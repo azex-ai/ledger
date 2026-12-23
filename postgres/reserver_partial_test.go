@@ -48,6 +48,7 @@ func seedFundedReservation(t *testing.T, reserveAmt decimal.Decimal) (*postgres.
 }
 
 func TestReserverStore_SettlePartial_AccumulatesAndFinalizes(t *testing.T) {
+	t.Parallel()
 	reserver, _, ctx, res, curID := seedFundedReservation(t, decimal.NewFromInt(60))
 
 	// Two partial settlements accumulate.
@@ -84,6 +85,7 @@ func TestReserverStore_SettlePartial_AccumulatesAndFinalizes(t *testing.T) {
 // SettlePartial would drop the whole hold from availability and let a
 // concurrent Reserve over-commit the balance (the I-4/I-11 TOCTOU class).
 func TestReserverStore_SettlePartial_RemainderStillHeld(t *testing.T) {
+	t.Parallel()
 	reserver, _, ctx, res, curID := seedFundedReservation(t, decimal.NewFromInt(60))
 
 	// Balance 100, reserved 60 → available 40.
@@ -112,6 +114,7 @@ func TestReserverStore_SettlePartial_RemainderStillHeld(t *testing.T) {
 }
 
 func TestReserverStore_FinalizeSettlement_OnActiveRejected(t *testing.T) {
+	t.Parallel()
 	reserver, _, ctx, res, _ := seedFundedReservation(t, decimal.NewFromInt(30))
 
 	// Finalizing a reservation that never had a partial settlement is a
@@ -125,6 +128,7 @@ func TestReserverStore_FinalizeSettlement_OnActiveRejected(t *testing.T) {
 }
 
 func TestReserverStore_SettlePartial_NonPositiveRejected(t *testing.T) {
+	t.Parallel()
 	reserver, _, ctx, res, _ := seedFundedReservation(t, decimal.NewFromInt(30))
 
 	err := reserver.SettlePartial(ctx, core.SettlePartialInput{ReservationUID: res.UID, Amount: decimal.Zero, IdempotencyKey: postgrestest.UniqueKey("psettle-leg")})
@@ -140,6 +144,7 @@ func TestReserverStore_SettlePartial_NonPositiveRejected(t *testing.T) {
 // exactly once — including after the reservation has been finalized — and a
 // replayed key with a different amount is ErrConflict.
 func TestSettlePartial_IdempotentReplay(t *testing.T) {
+	t.Parallel()
 	reserver, _, ctx, res, curID := seedFundedReservation(t, decimal.NewFromInt(50))
 
 	key := postgrestest.UniqueKey("psettle-idem")

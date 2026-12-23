@@ -16,6 +16,7 @@ import (
 // TestReconcileAdapter_OrphanEntries verifies that the orphan-entry query
 // returns 0 on a clean ledger and detects a manually injected orphan row.
 func TestReconcileAdapter_OrphanEntries(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ctx := context.Background()
@@ -33,6 +34,7 @@ func TestReconcileAdapter_OrphanEntries(t *testing.T) {
 // TestReconcileAdapter_AccountingEquation posts a balanced journal and verifies
 // the accounting equation query returns matching debit/credit totals.
 func TestReconcileAdapter_AccountingEquation(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ledger := postgres.NewLedgerStore(pool)
@@ -77,6 +79,7 @@ func TestReconcileAdapter_AccountingEquation(t *testing.T) {
 // TestReconcileAdapter_SettlementNetting verifies that a settlement classification
 // nets to zero when balanced, and reports a violation when not.
 func TestReconcileAdapter_SettlementNetting(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ledger := postgres.NewLedgerStore(pool)
@@ -112,6 +115,7 @@ func TestReconcileAdapter_SettlementNetting(t *testing.T) {
 // positive balance; verifies no violations. Then it uses raw SQL to manually
 // simulate a negative balance scenario by checking the query is wired correctly.
 func TestReconcileAdapter_NonNegativeBalances_Clean(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ledger := postgres.NewLedgerStore(pool)
@@ -146,6 +150,7 @@ func TestReconcileAdapter_NonNegativeBalances_Clean(t *testing.T) {
 // TestReconcileAdapter_OrphanReservations verifies the query runs without error
 // on a clean DB (no reservations with dangling journal_ids).
 func TestReconcileAdapter_OrphanReservations_Clean(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ctx := context.Background()
@@ -158,6 +163,7 @@ func TestReconcileAdapter_OrphanReservations_Clean(t *testing.T) {
 // TestReconcileAdapter_StaleRollupItems verifies the stale-rollup query runs
 // without error on a clean DB (no stale items).
 func TestReconcileAdapter_StaleRollupItems_Clean(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ctx := context.Background()
@@ -169,6 +175,7 @@ func TestReconcileAdapter_StaleRollupItems_Clean(t *testing.T) {
 
 // TestReconcileAdapter_DuplicateIdempotencyKeys verifies no duplicates on a clean DB.
 func TestReconcileAdapter_DuplicateIdempotencyKeys_Clean(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	adapter := postgres.NewReconcileAdapter(pool)
 	ctx := context.Background()

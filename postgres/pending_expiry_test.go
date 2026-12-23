@@ -94,6 +94,7 @@ const (
 // Falsification: restore the DISTINCT ON (holder, currency) ... ORDER BY j.id
 // ASC selection and the "cancel min(oldest amount, aggregate balance)" rule.
 func TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettled(t *testing.T) {
+	t.Parallel()
 	f := newPendingExpiryFixture(t, "USDT-F7A")
 	const user int64 = 97004
 
@@ -116,6 +117,7 @@ func TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettl
 // may be released; the fresh 50 stays. The old rule cancelled
 // min(100, 120) = 100, eating 30 of the fresh deposit.
 func TestPendingStore_ExpirePendingOlderThan_PartialSettleCancelsOnlyStaleRemainder(t *testing.T) {
+	t.Parallel()
 	f := newPendingExpiryFixture(t, "USDT-F7B")
 	const user int64 = 97005
 
@@ -140,6 +142,7 @@ func TestPendingStore_ExpirePendingOlderThan_PartialSettleCancelsOnlyStaleRemain
 // that journal -- reported as a cancellation, moved nothing -- so a later
 // deposit that genuinely timed out stayed pending forever.
 func TestPendingStore_ExpirePendingOlderThan_SweepsSameDimensionAgainAfterFirstExpiry(t *testing.T) {
+	t.Parallel()
 	f := newPendingExpiryFixture(t, "USDT-F7C")
 	ctx := context.Background()
 	const user int64 = 97006
@@ -172,6 +175,7 @@ func TestPendingStore_ExpirePendingOlderThan_SweepsSameDimensionAgainAfterFirstE
 // (impossible anyway: the entries-only gate refuses it) nor a replay counted
 // as a fresh expiry, nor an error.
 func TestPendingStore_ExpirePendingOlderThan_ConcurrentSweepsCancelOnce(t *testing.T) {
+	t.Parallel()
 	f := newPendingExpiryFixture(t, "USDT-F7D")
 	ctx := context.Background()
 	const user int64 = 97007
@@ -255,6 +259,7 @@ func (r *blockedGaugeRecorder) last(t *testing.T) int64 {
 // held_at_cutoff > 0 condition from ListPendingExpiryBlocked (the control
 // dimension then shows up).
 func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t *testing.T) {
+	t.Parallel()
 	f := newPendingExpiryFixture(t, "USDT-F7E")
 	ctx := context.Background()
 	rec := &blockedGaugeRecorder{}
@@ -308,6 +313,7 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 // Whichever side loses fails cleanly: the confirm with
 // ErrInsufficientBalance, a sweeper by standing down.
 func TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit(t *testing.T) {
+	t.Parallel()
 	f := newPendingExpiryFixture(t, "USDT-F7F")
 	ctx := context.Background()
 	const holders = 12

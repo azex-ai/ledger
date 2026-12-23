@@ -15,6 +15,7 @@ import (
 )
 
 func TestQueryStore_GetSystemRollups_RealtimeReflectsUnrolledJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

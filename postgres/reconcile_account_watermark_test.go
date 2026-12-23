@@ -37,6 +37,7 @@ func (w rollupBetweenReads) GetCheckpoints(ctx context.Context, holder, currency
 // every pair, so it inherited the false alarm. The rollup below runs in
 // exactly that window, before and after the fix.
 func TestReconcileAccount_ConcurrentRollupIsNotDrift(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

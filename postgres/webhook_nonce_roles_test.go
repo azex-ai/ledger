@@ -32,6 +32,7 @@ import (
 // Migration 002 grants the one DELETE the baseline's own comment already
 // called "the one sanctioned DELETE in this schema".
 func TestWebhookNonce_WorksAsLedgerApp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
@@ -82,6 +83,7 @@ func TestWebhookNonce_WorksAsLedgerApp(t *testing.T) {
 // is deliberately not a substitute for the grant: the cost of landing here is
 // a cache that only grows, which is why 002 exists.
 func TestWebhookNonce_SurvivesRevokedPrunePrivilege(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // revokes a grant of ledger_app
 
@@ -136,6 +138,7 @@ func TestWebhookNonce_SurvivesRevokedPrunePrivilege(t *testing.T) {
 // well as require the warning -- otherwise the obvious "fix" is to start
 // failing again, which is the bug this branch exists to prevent.
 func TestWebhookNonce_PruneDegradationLeavesATrace(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // revokes a grant of ledger_app
 

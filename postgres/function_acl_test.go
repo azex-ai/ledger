@@ -41,6 +41,7 @@ import (
 // and a new grantee has to be added here. That direction -- closed by default,
 // opened by review -- is the point.
 func TestFunctionExecuteACL_IsExactlyTheDocumentedWhitelist(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -129,6 +130,7 @@ func TestFunctionExecuteACL_IsExactlyTheDocumentedWhitelist(t *testing.T) {
 // The assertion is derived from the parent, not restated: whatever
 // journal_entries grants, each partition must grant, and no more.
 func TestPartitionACL_EveryPartitionCarriesTheParentShape(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

@@ -39,6 +39,7 @@ import (
 // T4 originally asserted the opposite here -- the design was wrong, not the
 // test. The body carries the full account at the assertion itself.
 func TestVerifiedBalance_CachedAuthorizedVerdictDoesNotSkipTheLiveCheck(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -110,6 +111,7 @@ func TestVerifiedBalance_CachedAuthorizedVerdictDoesNotSkipTheLiveCheck(t *testi
 // This asserts the balance is refused rather than merely different, because
 // "different" would still be a number a withdrawal could be paid against.
 func TestVerifiedBalance_RefusesTamperedEntryAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -168,6 +170,7 @@ func TestVerifiedBalance_RefusesTamperedEntryAmount(t *testing.T) {
 // the nil-verifier bailout (which produces a different error message,
 // asserted against below).
 func TestVerifiedBalance_CachedUnauthorizedVerdictIsUndefinedWithoutLiveVerifier(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -204,6 +207,7 @@ func TestVerifiedBalance_CachedUnauthorizedVerdictIsUndefinedWithoutLiveVerifier
 // balance -- a cached-authorized entry for one journal must never mask an
 // unattested, unauthorized journal contributing to the same dimension.
 func TestVerifiedBalance_UnattestedForgedTailJournalStillCaughtAlongsideCachedAuthorized(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

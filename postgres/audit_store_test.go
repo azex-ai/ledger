@@ -16,6 +16,7 @@ import (
 )
 
 func TestAudit_ListJournalsByAccount_OrderedByID(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -95,6 +96,7 @@ func TestAudit_ListJournalsByAccount_OrderedByID(t *testing.T) {
 }
 
 func TestAudit_ListEntriesByJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -146,6 +148,7 @@ func TestAudit_ListEntriesByJournal(t *testing.T) {
 }
 
 func TestAudit_ListJournalsByTimeRange(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -214,6 +217,7 @@ func TestAudit_ListJournalsByTimeRange(t *testing.T) {
 }
 
 func TestAudit_TraceBooking(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -271,6 +275,7 @@ func TestAudit_TraceBooking(t *testing.T) {
 }
 
 func TestAudit_TraceBooking_NotFound(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	auditStore := postgres.NewAuditStore(pool)
@@ -281,6 +286,7 @@ func TestAudit_TraceBooking_NotFound(t *testing.T) {
 }
 
 func TestAudit_ListReversals(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -349,6 +355,7 @@ func journalUIDs(journals []core.Journal) []string {
 // lookup found nothing and the chain came back empty for any non-root entry
 // point. Both directions must return the identical full chain.
 func TestAudit_ListReversals_QueryByReversalFindsFullChain(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	auditStore := postgres.NewAuditStore(pool)

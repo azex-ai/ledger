@@ -14,6 +14,7 @@ import (
 )
 
 func TestRegistrationRescanStore_DurableLeaseAndProgress(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewRegistrationRescanStore(pool)
 	ctx := context.Background()
@@ -67,6 +68,7 @@ func TestRegistrationRescanStore_DurableLeaseAndProgress(t *testing.T) {
 // turns this test red (verified: see this task's bus checkpoint for the
 // git-stash-revert run).
 func TestRegistrationRescanStore_AdvanceRejectsStaleClaim(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewRegistrationRescanStore(pool)
 	ctx := context.Background()
@@ -119,6 +121,7 @@ func TestRegistrationRescanStore_AdvanceRejectsStaleClaim(t *testing.T) {
 // (claimed_until = NULL) out from under it -- turns this test red the same
 // way as the Advance case above.
 func TestRegistrationRescanStore_RetryRejectsStaleClaim(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewRegistrationRescanStore(pool)
 	ctx := context.Background()

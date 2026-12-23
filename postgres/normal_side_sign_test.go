@@ -29,6 +29,7 @@ import (
 // combination — the two implementations must never be allowed to drift back
 // apart into two of the 17 independent copies this migration collapsed.
 func TestLedgerSignedAmount_AgreesWithCoreSignedAmount(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -64,6 +65,7 @@ func TestLedgerSignedAmount_AgreesWithCoreSignedAmount(t *testing.T) {
 // implicit debit-normal default (checkpoints.sql's ListBalancesAt,
 // pre-migration).
 func TestLedgerSignedAmount_RejectsUnknownNormalSide(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -86,6 +88,7 @@ func TestLedgerSignedAmount_RejectsUnknownNormalSide(t *testing.T) {
 // hit while implementing the fix (TestVerifiedBalance_ZeroContributingJournalsIsDefinedZero
 // failed against the first cut of this function, which had no such guard).
 func TestLedgerSignedAmount_NullEntryTypeIsNoContribution(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -107,6 +110,7 @@ func TestLedgerSignedAmount_NullEntryTypeIsNoContribution(t *testing.T) {
 // TestLedgerSignedDelta_AgreesWithCoreDelta pins the pre-aggregated form
 // (reconcile.sql's ReconcileNonNegativeBalances) against core.Delta.
 func TestLedgerSignedDelta_AgreesWithCoreDelta(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -130,6 +134,7 @@ func TestLedgerSignedDelta_AgreesWithCoreDelta(t *testing.T) {
 // TestLedgerSignedAmount_RejectsUnknownNormalSide for the pre-aggregated
 // form.
 func TestLedgerSignedDelta_RejectsUnknownNormalSide(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -152,6 +157,7 @@ func TestLedgerSignedDelta_RejectsUnknownNormalSide(t *testing.T) {
 // the surrounding SELECT stays inlinable — see the migration's comment)
 // rather than a hot-path concern: the domain is closed one layer below it.
 func TestNormalSideDomain_StructurallyClosedByCheckConstraints(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

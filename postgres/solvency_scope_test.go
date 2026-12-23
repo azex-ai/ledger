@@ -21,6 +21,7 @@ import (
 // of the asset side. Multi-code scopes are exactly what §7.3 introduced, so
 // "matched some" was the case that needed catching.
 func TestSolvencyCheck_RejectsAScopeCodeThatDoesNotExist(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -53,6 +54,7 @@ func TestSolvencyCheck_RejectsAScopeCodeThatDoesNotExist(t *testing.T) {
 // custodied asset" from a hardcoded code to a classification property; the
 // property now actually gates it.
 func TestSolvencyCheck_RejectsANonAssetClassificationInScope(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -97,6 +99,7 @@ func TestSolvencyCheck_RejectsANonAssetClassificationInScope(t *testing.T) {
 // so "did any code match" could not fire (there were no codes to match) and
 // Custodial was a permanent, silent zero.
 func TestSolvencyCheck_RejectsAnEmptyScope(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

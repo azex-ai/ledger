@@ -71,6 +71,7 @@ var searchPathExempt = map[string]bool{
 // function and forgets the pin turns this red on the first CI run, which is
 // the property migration 013's hand-written two-name list did not have.
 func TestGuardFunctionSearchPath_EveryFunctionIsPinned(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -136,6 +137,7 @@ func TestGuardFunctionSearchPath_EveryFunctionIsPinned(t *testing.T) {
 // An exempt function must be LANGUAGE sql, IMMUTABLE, not SECURITY DEFINER,
 // referenced by no trigger, and its source must not name a relation.
 func TestGuardFunctionSearchPath_ExemptionsCannotReadRelations(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -174,6 +176,7 @@ func TestGuardFunctionSearchPath_ExemptionsCannotReadRelations(t *testing.T) {
 // `REVOKE TEMPORARY ... FROM ledger_app` would have been a no-op that reads
 // like a fix.
 func TestLedgerApp_CannotCreateTemporaryRelations(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -225,6 +228,7 @@ func withTemporaryGrantedBack(t *testing.T, pool *pgxpool.Pool, fn func()) {
 // in the session, an unbalanced INSERT committed and the holder gained 999,999
 // out of nothing. The identical statements must now be refused.
 func TestBalanceGuard_SurvivesPgTempRelationShadowing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	store, deps := setupInvariantsFixture(t, pool, ctx)
@@ -275,6 +279,7 @@ func TestBalanceGuard_SurvivesPgTempRelationShadowing(t *testing.T) {
 // itself, so both the journals-level trigger and the per-entry fallback are in
 // scope.
 func TestBalanceGuard_DedupSetCannotBePreSeeded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	_, deps := setupInvariantsFixture(t, pool, ctx)
@@ -337,6 +342,7 @@ func TestBalanceGuard_DedupSetCannotBePreSeeded(t *testing.T) {
 // journal still posts through the real write path, and the journals-level
 // trigger accepts a journal whose entries arrive after it.
 func TestBalanceGuard_LegitimateJournalsStillPost(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	store, deps := setupInvariantsFixture(t, pool, ctx)

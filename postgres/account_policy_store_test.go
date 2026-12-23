@@ -19,6 +19,7 @@ import (
 // --- SetPolicy / GetPolicy / ListPolicies / audit trail ---
 
 func TestAccountPolicyStore_SetPolicy_CreateAndGet(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	policies := postgres.NewAccountPolicyStore(p)
@@ -48,6 +49,7 @@ func TestAccountPolicyStore_SetPolicy_CreateAndGet(t *testing.T) {
 }
 
 func TestAccountPolicyStore_GetPolicy_NotFound(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	policies := postgres.NewAccountPolicyStore(p)
@@ -58,6 +60,7 @@ func TestAccountPolicyStore_GetPolicy_NotFound(t *testing.T) {
 }
 
 func TestAccountPolicyStore_ListPolicies(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	policies := postgres.NewAccountPolicyStore(p)
@@ -77,6 +80,7 @@ func TestAccountPolicyStore_ListPolicies(t *testing.T) {
 }
 
 func TestAccountPolicyStore_SetPolicy_AuditTrail(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	policies := postgres.NewAccountPolicyStore(p)
@@ -139,6 +143,7 @@ func TestAccountPolicyStore_SetPolicy_AuditTrail(t *testing.T) {
 // --- Status enforcement matrix: {active, frozen, closed} x {increase, decrease, Reserve} ---
 
 func TestLedgerStore_AccountPolicy_StatusMatrix(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -254,6 +259,7 @@ func TestLedgerStore_AccountPolicy_StatusMatrix(t *testing.T) {
 // TestLedgerStore_AccountPolicy_MatchPriority pins the priority order:
 // (holder,currency,classification) > (holder,currency,0) > (holder,0,0).
 func TestLedgerStore_AccountPolicy_MatchPriority(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -315,6 +321,7 @@ func TestLedgerStore_AccountPolicy_MatchPriority(t *testing.T) {
 // succeed. A genuine net decrease under the same freeze must still be
 // rejected.
 func TestLedgerStore_ConfirmPending_SucceedsWhileFrozen(t *testing.T) {
+	t.Parallel()
 	for _, holderWide := range []bool{false, true} {
 		name := "currency_wide"
 		if holderWide {
@@ -404,6 +411,7 @@ func TestLedgerStore_ConfirmPending_SucceedsWhileFrozen(t *testing.T) {
 // --- min_balance: zero / negative / positive, and same-journal netting ---
 
 func TestLedgerStore_AccountPolicy_MinBalance_ZeroForbidsOverdraft(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	ls := postgres.NewLedgerStore(p)
@@ -463,6 +471,7 @@ func TestLedgerStore_AccountPolicy_MinBalance_ZeroForbidsOverdraft(t *testing.T)
 }
 
 func TestLedgerStore_AccountPolicy_MinBalance_NegativeAllowsOverdraftLimit(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	ls := postgres.NewLedgerStore(p)
@@ -511,6 +520,7 @@ func TestLedgerStore_AccountPolicy_MinBalance_NegativeAllowsOverdraftLimit(t *te
 }
 
 func TestLedgerStore_AccountPolicy_MinBalance_PositiveDustFloor(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	ls := postgres.NewLedgerStore(p)
@@ -574,6 +584,7 @@ func TestLedgerStore_AccountPolicy_MinBalance_PositiveDustFloor(t *testing.T) {
 // dimension, not per-entry — a journal with an intermediate decrease that
 // nets to an increase must not be falsely rejected.
 func TestLedgerStore_AccountPolicy_MinBalance_SameJournalNetting(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	ls := postgres.NewLedgerStore(p)
@@ -632,6 +643,7 @@ func TestLedgerStore_AccountPolicy_MinBalance_SameJournalNetting(t *testing.T) {
 // --- Concurrency: SetPolicy racing PostJournal on the same (holder,currency) ---
 
 func TestAccountPolicyStore_SetPolicy_ConcurrentWithPostJournal(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	ls := postgres.NewLedgerStore(p)
