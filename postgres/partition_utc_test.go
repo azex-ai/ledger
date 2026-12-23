@@ -407,6 +407,45 @@ func TestMigration037_WaitsForOpenTransactions(t *testing.T) {
 	}
 }
 
+// While 037 waits for a posting that has written journals, it holds nothing
+// that posting still needs. Holding currencies and classifications already
+// would stop every posting half way, and under steady traffic the migration
+// got its turn only after 10 s or more, with deadlocks on the ledger's side.
+func TestMigration037_DoesNotStopAPostingHalfWay(t *testing.T) {
+	t.Parallel()
+	up, down := migration037(t)
+	pool := postgrestest.SetupFreshDB(t) // rebuilds partitions
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, down)
+	require.NoError(t, err)
+	january := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+	buildMonths(t, pool, january, newYork, newYork)
+
+	host, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = host.Rollback(ctx) }()
+	_, err = host.Exec(ctx, "LOCK TABLE journals IN ROW EXCLUSIVE MODE")
+	require.NoError(t, err)
+
+	var migrateErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, migrateErr = pool.Exec(ctx, up)
+	}()
+	waitAnyLockWaiter(t, pool, done)
+
+	_, err = host.Exec(ctx, `
+		SET LOCAL lock_timeout = '50ms';
+		LOCK TABLE journal_entries IN ROW EXCLUSIVE MODE;
+		LOCK TABLE currencies, classifications IN ROW SHARE MODE`)
+	assert.NoError(t, err, "the posting has to wait for the migration")
+	require.NoError(t, host.Rollback(ctx))
+	<-done
+	require.NoError(t, migrateErr)
+	assert.Equal(t, utcBounds(january, 2), partitionBounds(t, pool))
+}
+
 // A transaction that never ends: the migration gives up by itself, with
 // nothing changed, and does not block the ledger while it tries.
 func TestMigration037_GivesUpWithoutChanges(t *testing.T) {

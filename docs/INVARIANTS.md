@@ -853,6 +853,7 @@ cross-partition read pin in postgres/invariants_test.go. The UTC bounds:
 `postgres.TestMigration037_MovesExistingBoundsToUTC`,
 `postgres.TestMigration037_LapsedHorizonIsLeftToTheRunbook`,
 `postgres.TestMigration037_WaitsForOpenTransactions`,
+`postgres.TestMigration037_DoesNotStopAPostingHalfWay`,
 `postgres.TestMigration037_GivesUpWithoutChanges`,
 `postgres.TestMigration037_TakesNoTableLockOnAUTCDatabase`.
 

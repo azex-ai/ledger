@@ -41,10 +41,11 @@ A database whose `journal_entries` months were built in a non-UTC session time
 zone has them detached and re-attached with UTC bounds. `journal_entries`,
 `journals`, `currencies` and `classifications` are locked (ACCESS EXCLUSIVE)
 while those months are scanned: reads and writes wait, so pick a quiet moment.
-Open transactions do not deadlock with it. It retries for about a minute and a
-half to get the locks, then fails with `ledger: migration 037 could not lock`
-and nothing changed; the database is marked dirty at 37, and the error's hint
-says how to go on.
+Postings do not deadlock with it; a transaction that reads entries first and
+writes `journals` later can, rarely (SQLSTATE 40P01, `core.ErrTransient`: retry
+it). It retries for about two minutes to get the locks, then fails with
+`ledger: migration 037 could not lock` and nothing changed; the database is
+marked dirty at 37, and the error's hint says how to go on.
 
 ### Go modules and workspace
 

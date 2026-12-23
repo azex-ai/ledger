@@ -1631,10 +1631,10 @@ CREATE TABLE journal_entries_y2031m02 PARTITION OF journal_entries
     FOR VALUES FROM ('2031-02-01 05:00:00+00') TO ('2031-03-01 00:00:00+00');
 ```
 
-**037 failed with `could not lock`**: a transaction stayed open on
-`journal_entries`, `journals`, `currencies` or `classifications` for the
-minute and a half it tried. Nothing was applied. Find it, end it, clear the
-dirty mark and migrate again:
+**037 failed with `could not lock`**: a transaction stayed open on `journals`,
+`journal_entries`, `currencies` or `classifications` for the two minutes it
+tried. Nothing was applied. Find it, end it, clear the dirty mark and migrate
+again:
 
 ```sql
 SELECT pid, state, now() - xact_start AS open_for, left(query, 80)

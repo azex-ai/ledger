@@ -48,9 +48,15 @@ ALTER FUNCTION ledger_rebalance_default_partition(date, date)    SET TimeZone = 
 -- them again, before the other side's deadlock check (deadlock_timeout, 1 s by
 -- default) can fire. Every tenth attempt waits longer than that: it is also
 -- what makes PostgreSQL cancel an autovacuum that is in the way.
+--
+-- journals is first because postings are most of the traffic and start there:
+-- while we wait for one, we hold nothing it still needs. With the reference
+-- tables first, six connections posting without a pause kept the migration
+-- waiting 10 to 41 s and some postings deadlocked; in this order, 0.2 s and
+-- none.
 DO $$
 DECLARE
-    v_attempts CONSTANT int := 120; -- about a minute and a half
+    v_attempts CONSTANT int := 120; -- about two minutes
     v_names text[] := '{}';
     v_froms timestamptz[] := '{}';
     v_tos   timestamptz[] := '{}';
@@ -80,7 +86,7 @@ BEGIN
     FOR i IN 1 .. v_attempts LOOP
         BEGIN
             PERFORM set_config('lock_timeout', CASE WHEN i % 10 = 0 THEN '2s' ELSE '500ms' END, true);
-            LOCK TABLE classifications, currencies, journals, journal_entries IN ACCESS EXCLUSIVE MODE;
+            LOCK TABLE journals, journal_entries, currencies, classifications IN ACCESS EXCLUSIVE MODE;
             EXIT;
         EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
             IF i = v_attempts THEN
