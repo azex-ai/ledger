@@ -19,6 +19,7 @@ import (
 // TestPendingStore_AddPending verifies that AddPending shifts the amount from
 // suspense (system) to pending (user) classification.
 func TestPendingStore_AddPending(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -68,6 +69,7 @@ func TestPendingStore_AddPending(t *testing.T) {
 // TestPendingStore_AddPending_Idempotent verifies that posting the same
 // idempotency key twice returns the same journal without creating a duplicate.
 func TestPendingStore_AddPending_Idempotent(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -115,6 +117,7 @@ func TestPendingStore_AddPending_Idempotent(t *testing.T) {
 // ConfirmPending shifts funds from pending → main_wallet and clears suspense →
 // custodial.
 func TestPendingStore_ConfirmPending(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -185,6 +188,7 @@ func TestPendingStore_ConfirmPending(t *testing.T) {
 // twice with the same idempotency key returns the same journal and does not
 // double-credit the wallet.
 func TestPendingStore_ConfirmPending_Idempotent(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -240,6 +244,7 @@ func TestPendingStore_ConfirmPending_Idempotent(t *testing.T) {
 // twice with the same idempotency key returns the same journal and does not
 // double-release the pending balance.
 func TestPendingStore_CancelPending_Idempotent(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -295,6 +300,7 @@ func TestPendingStore_CancelPending_Idempotent(t *testing.T) {
 // TestPendingStore_CancelPending verifies that CancelPending posts a compensating
 // journal and the original AddPending journal is not mutated.
 func TestPendingStore_CancelPending(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -352,6 +358,7 @@ func TestPendingStore_CancelPending(t *testing.T) {
 // TestPendingStore_CancelPending_OriginalNotMutated verifies the compensating
 // journal has a different ID from the original (append-only guarantee).
 func TestPendingStore_CancelPending_OriginalNotMutated(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -394,6 +401,7 @@ func TestPendingStore_CancelPending_OriginalNotMutated(t *testing.T) {
 // TestPendingStore_CancelPending_InsufficientBalance ensures cancelling more
 // than the available pending balance returns ErrInsufficientBalance.
 func TestPendingStore_CancelPending_InsufficientBalance(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -440,6 +448,7 @@ func TestPendingStore_CancelPending_InsufficientBalance(t *testing.T) {
 // created_at < cutoff.  A "fresh" journal for user B is added AFTER the
 // sweeper call to verify it would have been left alone.
 func TestPendingStore_ExpirePendingOlderThan(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -505,6 +514,7 @@ func TestPendingStore_ExpirePendingOlderThan(t *testing.T) {
 // TestPendingStore_ExpirePendingOlderThan_AlreadySettled verifies that the sweeper
 // skips accounts whose pending balance is already zero (already confirmed or cancelled).
 func TestPendingStore_ExpirePendingOlderThan_AlreadySettled(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -549,6 +559,7 @@ func TestPendingStore_ExpirePendingOlderThan_AlreadySettled(t *testing.T) {
 // TestPendingStore_AccountingEquation verifies that after a full Add → Confirm
 // cycle the sum of all debits equals the sum of all credits (double-entry invariant).
 func TestPendingStore_AccountingEquation(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -600,6 +611,7 @@ func TestPendingStore_AccountingEquation(t *testing.T) {
 // balance already consumed by the original and be told "insufficient
 // balance" for a confirm that in fact succeeded.
 func TestConfirmPending_ConcurrentSameKey_NeverInsufficientBalance(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -661,6 +673,7 @@ func TestConfirmPending_ConcurrentSameKey_NeverInsufficientBalance(t *testing.T)
 // its own RunInTx-composed journal, just reached through a different call
 // path.
 func TestPendingStore_ConfirmPending_SignsWhenAttestorConfigured(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -710,6 +723,7 @@ func TestPendingStore_ConfirmPending_SignsWhenAttestorConfigured(t *testing.T) {
 // TestPendingStore_ConfirmPending_SignsWhenAttestorConfigured's sibling for
 // the other write path checkPendingBalanceAndPost backs.
 func TestPendingStore_CancelPending_SignsWhenAttestorConfigured(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -770,6 +784,7 @@ func TestPendingStore_CancelPending_SignsWhenAttestorConfigured(t *testing.T) {
 // Falsification: put the pre-lock in checkPendingBalanceAndPost back to the
 // single {holder, currencyID} pair. The probe then loses a real 40P01.
 func TestPendingStore_ConfirmPending_GlobalLockOrder_NoDeadlockWithOrdinaryPost(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -840,6 +855,7 @@ func TestPendingStore_ConfirmPending_GlobalLockOrder_NoDeadlockWithOrdinaryPost(
 // half -- the one that moves money into the spendable wallet -- had no direct
 // pin at all. Also asserts the rejection is side-effect free.
 func TestPendingStore_ConfirmPending_InsufficientBalance(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -898,6 +914,7 @@ func TestPendingStore_ConfirmPending_InsufficientBalance(t *testing.T) {
 //
 // Falsification: change the errors.Join back to %v.
 func TestPendingStore_ExpirePendingOlderThan_JoinsSentinelErrors(t *testing.T) {
+	t.Parallel()
 	p := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

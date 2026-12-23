@@ -88,6 +88,7 @@ func setupPoisonedCheckpoint(t *testing.T) (fixture invariantsFixture, store *po
 // references that table. Contrasted directly against GetBalance (which DOES
 // trust the checkpoint) on the exact same poisoned dimension.
 func TestCheckpointIntegrity_RecomputeBalance_IgnoresCheckpointTampering(t *testing.T) {
+	t.Parallel()
 	deps, store, pool, holderID, trueBalance := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -111,6 +112,7 @@ func TestCheckpointIntegrity_RecomputeBalance_IgnoresCheckpointTampering(t *test
 // demonstrates the normal upsert path fails to repair it while
 // RebuildCheckpoint succeeds.
 func TestCheckpointIntegrity_RebuildCheckpoint_OvercomesMonotonicGuard(t *testing.T) {
+	t.Parallel()
 	deps, store, pool, holderID, trueBalance := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -173,6 +175,7 @@ func TestCheckpointIntegrity_RebuildCheckpoint_OvercomesMonotonicGuard(t *testin
 // already hold the (possibly poisoned) checkpoint in memory and would
 // otherwise re-clobber the fix the moment its write lands.
 func TestCheckpointIntegrity_RebuildCheckpoint_RefusesWhenRollupPending(t *testing.T) {
+	t.Parallel()
 	deps, _, pool, holderID, _ := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -202,6 +205,7 @@ func TestCheckpointIntegrity_RebuildCheckpoint_RefusesWhenRollupPending(t *testi
 // fault (a poisoned checkpoint caused by a repeatedly-failing rollup)
 // permanently blocked its own remedy.
 func TestCheckpointIntegrity_RebuildCheckpoint_NotBlockedByPermanentlyFailedRollupItem(t *testing.T) {
+	t.Parallel()
 	deps, _, pool, holderID, trueBalance := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -245,6 +249,7 @@ func TestCheckpointIntegrity_RebuildCheckpoint_NotBlockedByPermanentlyFailedRoll
 // drift in checkpoint_rebuilds -- a log line alone is not durable enough to
 // survive log rotation or retention limits.
 func TestCheckpointIntegrity_RebuildCheckpoint_RecordsAuditRow(t *testing.T) {
+	t.Parallel()
 	deps, _, pool, holderID, trueBalance := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -280,6 +285,7 @@ func TestCheckpointIntegrity_RebuildCheckpoint_RecordsAuditRow(t *testing.T) {
 // deletable, or it would be exactly as trustworthy as the checkpoint it
 // exists to hold accountable.
 func TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly(t *testing.T) {
+	t.Parallel()
 	deps, _, pool, holderID, _ := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -306,6 +312,7 @@ func TestCheckpointIntegrity_CheckpointRebuilds_IsAppendOnly(t *testing.T) {
 // regression that adds one back fails here even before anyone notices the
 // value is wrong).
 func TestCheckpointIntegrity_RebuildCheckpoint_ReturnsUIDsNotInternalIDs(t *testing.T) {
+	t.Parallel()
 	deps, _, pool, holderID, _ := setupPoisonedCheckpoint(t)
 	ctx := context.Background()
 
@@ -455,6 +462,7 @@ func staleRollupScenario(t *testing.T, holder int64, siblingPost bool) (balance 
 // done. The write is now conditional on the checkpoint version the worker
 // read.
 func TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerCannotRepoison(t *testing.T) {
+	t.Parallel()
 	balance, cpBalance, auditNew := staleRollupScenario(t, 97003, true)
 	assert.True(t, balance.Equal(decimal.NewFromInt(102)), "GetBalance after the stale worker finished: want 102, got %s", balance)
 	assert.True(t, cpBalance.Equal(auditNew), "checkpoint row (%s) must still hold what checkpoint_rebuilds says the repair wrote (%s)", cpBalance, auditNew)
@@ -465,6 +473,7 @@ func TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerCannotRepoison(t
 // passed before the fix as well; it pins that the fix did not trade one
 // failure for another.
 func TestCheckpointIntegrity_RebuildCheckpoint_StaleRollupWorkerControl_SameClassOnly(t *testing.T) {
+	t.Parallel()
 	balance, cpBalance, auditNew := staleRollupScenario(t, 97005, false)
 	assert.True(t, balance.Equal(decimal.NewFromInt(102)), "GetBalance: want 102, got %s", balance)
 	assert.True(t, cpBalance.Equal(auditNew), "checkpoint row (%s) vs audit new_balance (%s)", cpBalance, auditNew)

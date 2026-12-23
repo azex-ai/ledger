@@ -26,6 +26,7 @@ import "testing"
 //     NOT match (the ErrConflict case -- proves the exclusion isn't
 //     accidentally swallowing everything).
 func TestBookingMetadataMatches_ObservationVariantKeys_TableDriven(t *testing.T) {
+	t.Parallel()
 	base := func() map[string]string {
 		return map[string]string{
 			"chain_id":  "1",

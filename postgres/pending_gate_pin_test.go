@@ -85,6 +85,7 @@ func inflatePendingCheckpoint(t *testing.T, pool *pgxpool.Pool, ctx context.Cont
 // by one ordinary API call, and the tamper-evidence machinery reported nothing,
 // because nothing it watches was wrong.
 func TestConfirmPending_RejectsInflatedCheckpoint(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGCP")
@@ -149,6 +150,7 @@ func TestConfirmPending_RejectsInflatedCheckpoint(t *testing.T) {
 // a later honest confirm would then read as a debt. It reads entries for the
 // same reason, and this pin keeps the two halves from drifting apart.
 func TestCancelPending_RejectsInflatedCheckpoint(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGCX")
@@ -203,6 +205,7 @@ func TestCancelPending_RejectsInflatedCheckpoint(t *testing.T) {
 // behave exactly as before -- on a database where the two figures agree, which
 // is every database nobody has tampered with.
 func TestPendingGate_LegitimatePathUnchanged(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGOK")
@@ -287,6 +290,7 @@ func TestPendingGate_LegitimatePathUnchanged(t *testing.T) {
 // obvious way to lose its PLACEMENT is to hoist the now-heavier full-history
 // recompute out of the transaction as an optimization.
 func TestConfirmPending_RecomputesUnderLock(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGLK")
@@ -417,6 +421,7 @@ func forgeUnsignedPendingCredit(t *testing.T, app *pgxpool.Pool, ctx context.Con
 // rule, and the reason for it is that excluding an unauthorized entry can
 // report MORE money, not less.
 func TestConfirmPending_RefusesForgedPendingEntries(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGFE")
@@ -488,6 +493,7 @@ func TestConfirmPending_RefusesForgedPendingEntries(t *testing.T) {
 // the (holder, currency) balance lock directly and forges inside it, so the
 // forgery becomes visible to E and only to E.
 func TestConfirmPending_VerifiedBaseCapsEntriesForgedInTheWindow(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGWD")
@@ -596,6 +602,7 @@ func TestConfirmPending_VerifiedBaseCapsEntriesForgedInTheWindow(t *testing.T) {
 // anything, and asserted again from outside, so "refused" means "the whole
 // transaction produced nothing", not "returned an error after posting".
 func TestConfirmPending_TxBoundStoreFailsClosed(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupPendingGateFixture(t, pool, ctx, "USDT-PGTX")
@@ -658,6 +665,7 @@ func TestConfirmPending_TxBoundStoreFailsClosed(t *testing.T) {
 // verifying without an Attestor (at which point the honest path breaks, which
 // is precisely what this pin would catch).
 func TestConfirmPending_WithoutAttestorIsEntriesOnly(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

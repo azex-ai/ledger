@@ -29,6 +29,7 @@ import (
 //     migrations run, but that is a different gate's side effect, not this
 //     one's promise.
 func TestMigrationsDoNotManageLedgerOwnerMembership(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob(filepath.Join("sql", "migrations", "*.sql"))
 	if err != nil {
 		t.Fatal(err)

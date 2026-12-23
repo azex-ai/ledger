@@ -29,6 +29,7 @@ import (
 )
 
 func TestRunbookEmergencyRecovery_NaiveGrantReopensIDColumn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // changes the grants of ledger_app
 	appPool := newAppPool(t, pool)       //nolint:gosec // test-only credential
@@ -82,6 +83,7 @@ func TestRunbookEmergencyRecovery_NaiveGrantReopensIDColumn(t *testing.T) {
 }
 
 func TestRunbookEmergencyRecovery_CorrectedGrantKeepsIDColumnClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec // test-only credential

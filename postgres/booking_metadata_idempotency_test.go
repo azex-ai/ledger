@@ -23,6 +23,7 @@ import (
 // IngestDeposit dual-path idempotency test, which always sets >=2 metadata
 // keys — see docs/plans/2026-07-11-crypto-deposit-sweep-design.md §3).
 func TestBookingStore_CreateBooking_IdempotentReplay_MultiKeyMetadata(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

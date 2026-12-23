@@ -33,6 +33,7 @@ import (
 // report, so the cost of not using the cache is acceptable; being wrong in
 // the direction of "no alarm" is not.
 func TestSolvencyCheck_IgnoresTamperedCheckpoints(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

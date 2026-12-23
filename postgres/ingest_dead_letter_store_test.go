@@ -14,6 +14,7 @@ import (
 )
 
 func TestIngestDeadLetterStore_RecordAndList(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewIngestDeadLetterStore(pool)
@@ -40,6 +41,7 @@ func TestIngestDeadLetterStore_RecordAndList(t *testing.T) {
 }
 
 func TestIngestDeadLetterStore_RecordDeadLetter_IdempotentOnKey(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewIngestDeadLetterStore(pool)

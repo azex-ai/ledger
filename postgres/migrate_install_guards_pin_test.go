@@ -46,6 +46,7 @@ import (
 // explaining that 001 needs it -- i.e. it pins the case where an operator
 // already did what M1 is about nobody being told to do.
 func TestMigrate_SecondLedgerDatabaseOnACluster(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 
 	// The first ledger database on this cluster, installed by the test server's
@@ -108,6 +109,7 @@ func TestMigrate_SecondLedgerDatabaseOnACluster(t *testing.T) {
 // untouched, where previously golang-migrate had already written
 // `(1, dirty=t)` and every later migration silently never ran.
 func TestMigrate_SecondInstallWithoutAdminOptionFailsBeforeTouchingAnything(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 
 	_ = postgrestest.SetupDB(t) // puts the three roles on the cluster
@@ -175,6 +177,7 @@ func TestMigrate_SecondInstallWithoutAdminOptionFailsBeforeTouchingAnything(t *t
 // not), and with no foreign session at all migrates to completion (proving
 // the refusals are the guard talking and not some unrelated breakage).
 func TestMigrate_RefusesASessionClaimingTheMigrationApplicationName(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 	raw := postgrestest.SetupRawDB(t)
 

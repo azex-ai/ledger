@@ -48,6 +48,7 @@ import (
 // read exactly like the constraint working -- the vacuous-negative shape
 // this repo's other DB-layer pins take pains to avoid.
 func TestJournalIdempotencyKey_RejectsDirectSQLDuplicate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	_, deps := setupInvariantsFixture(t, pool, ctx)
@@ -105,6 +106,7 @@ type idempotencyIndex struct {
 // (measured -- F-1). Asking Postgres what it actually built cannot be
 // satisfied by a string that survives elsewhere in the file.
 func TestEveryIdempotencyKeyColumnHasATotalUniqueIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
@@ -197,6 +199,7 @@ func TestEveryIdempotencyKeyColumnHasATotalUniqueIndex(t *testing.T) {
 // entries; this covers the header row, which is what every balance
 // summary and reconcile scan reads first.
 func TestJournalTotalsCheck_RejectsDirectSQLImbalance(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	_, deps := setupInvariantsFixture(t, pool, ctx)
@@ -225,6 +228,7 @@ func TestJournalTotalsCheck_RejectsDirectSQLImbalance(t *testing.T) {
 // unknown value lands on. The Go path validates the role, so the CHECK is
 // for everything that does not use the Go path.
 func TestBalanceRoleCheck_RejectsDirectSQLUnknownRole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 
@@ -252,6 +256,7 @@ func TestBalanceRoleCheck_RejectsDirectSQLUnknownRole(t *testing.T) {
 // exponent outside 0..18 makes the bound itself meaningless, and
 // NUMERIC(30,18) cannot store what a larger one would admit.
 func TestCurrencyExponentCheck_RejectsDirectSQLOutOfRange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 

@@ -316,6 +316,7 @@ func expandedSQLSignExemptions() map[string]struct {
 }
 
 func TestSignAuthorityGate_SQLHasNoUnclassifiedEntryTypeArithmetic(t *testing.T) {
+	t.Parallel()
 	exemptions := expandedSQLSignExemptions()
 	found := map[string]int{}
 
@@ -370,6 +371,7 @@ var goSignExemptions = map[string]struct {
 }
 
 func TestSignAuthorityGate_GoHasNoUnclassifiedNormalSideBranch(t *testing.T) {
+	t.Parallel()
 	var offenders []string
 	perFile := map[string]int{}
 
@@ -458,6 +460,7 @@ func TestSignAuthorityGate_GoHasNoUnclassifiedNormalSideBranch(t *testing.T) {
 // core.BalanceRole value cannot be added without both meanings being reviewed
 // at once.
 func TestSignAuthorityGate_HolderVisibleMoneyPredicateHasOneSpelling(t *testing.T) {
+	t.Parallel()
 	const canonical = "balance_role NOT IN ('', 'memo')"
 
 	// file -> how many copies of the predicate it must contain.
@@ -538,6 +541,7 @@ var holderVisiblePredicateExemptions = map[string]string{
 // defaults to red -- the same fail-closed contract as
 // postgres/grant_coverage_test.go's table classification.
 func TestSignAuthorityGate_HolderVisibleQueriesApplyThePredicate(t *testing.T) {
+	t.Parallel()
 	const canonicalLower = "balance_role not in ('', 'memo')"
 
 	sources, err := filepath.Glob(filepath.Join("sql", "queries", "*.sql"))

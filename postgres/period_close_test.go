@@ -20,6 +20,7 @@ import (
 // I-15: before any period is closed, ActiveCloseLine is the zero Time and
 // postings at any effective_at succeed.
 func TestPeriodCloseStore_ActiveCloseLine_NeverClosed(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewPeriodCloseStore(pool)
 	ctx := context.Background()
@@ -32,6 +33,7 @@ func TestPeriodCloseStore_ActiveCloseLine_NeverClosed(t *testing.T) {
 // I-15: closing a period rejects postings whose effective_at predates the
 // close line, but a journal at or after the line still succeeds.
 func TestLedgerStore_PostJournal_PeriodClosed_Rejected(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	periodStore := postgres.NewPeriodCloseStore(pool)
@@ -79,6 +81,7 @@ func TestLedgerStore_PostJournal_PeriodClosed_Rejected(t *testing.T) {
 // makes previously-rejected effective dates postable again — latest-row-wins,
 // with full history retained (append-only).
 func TestPeriodCloseStore_Reopen_LatestRowWins(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	periodStore := postgres.NewPeriodCloseStore(pool)
@@ -138,6 +141,7 @@ func TestPeriodCloseStore_Reopen_LatestRowWins(t *testing.T) {
 // (open) date — the reversal must succeed even though the original journal's
 // effective_at is before the close line.
 func TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ledgerStore := postgres.NewLedgerStore(pool)
 	periodStore := postgres.NewPeriodCloseStore(pool)
@@ -186,6 +190,7 @@ func TestLedgerStore_ReverseJournal_AfterPeriodClose_PostsAtCurrentPeriod(t *tes
 // serializes every close and is held until COMMIT, so `id` (assigned at
 // INSERT, under the barrier) orders committed closes by commit order.
 func TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)
@@ -242,6 +247,7 @@ func TestPeriodCloseStore_ActiveLineFollowsCommitOrderNotTxStart(t *testing.T) {
 // Runs the real 033 up/down files against a migrated database: down to the
 // pre-033 shape, seed the disagreement, then up.
 func TestMigration033_RefusesWhenActiveCloseLineWouldChange(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // runs a migration down and up again
 	ctx := context.Background()
 
@@ -300,6 +306,7 @@ func TestMigration033_RefusesWhenActiveCloseLineWouldChange(t *testing.T) {
 // Equal close_before values under the two orderings are not a change in
 // the active line, so 033 applies.
 func TestMigration033_AppliesWhenOrderingsAgreeOnTheLine(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // runs a migration down and up again
 	ctx := context.Background()
 

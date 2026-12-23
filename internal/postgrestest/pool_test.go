@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -300,6 +301,92 @@ func TestDatabasesInUseAreExclusive(t *testing.T) {
 	require.False(t, got, "another process")
 }
 
+// TestParallelTestsKeepTheirDatabases: tests of one process that run at the
+// same time never share a database, and one that ends (its database is
+// released, restored for the next, or dropped) leaves the others alone.
+func TestParallelTestsKeepTheirDatabases(t *testing.T) {
+	const workers, rounds = 4, 6
+	ctx := context.Background()
+	var users sync.Map // database -> test using it
+	for w := range workers {
+		t.Run(fmt.Sprint("worker", w), func(t *testing.T) {
+			t.Parallel()
+			for round := range rounds {
+				t.Run(fmt.Sprint("round", round), func(t *testing.T) {
+					setup := SetupDB
+					if (w+round)%3 == 0 {
+						setup = SetupFreshDB
+					}
+					db := setup(t)
+					var name string
+					var session int
+					require.NoError(t, db.QueryRow(ctx, "SELECT current_database()").Scan(&name))
+					other, taken := users.LoadOrStore(name, t.Name())
+					require.Falsef(t, taken, "%s is in use by %v", name, other)
+					defer users.Delete(name)
+
+					conn, err := db.Acquire(ctx)
+					require.NoError(t, err)
+					defer conn.Release()
+					require.NoError(t, conn.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&session))
+					// Long enough for other workers to end and start tests.
+					for i := range 20 {
+						SeedCurrency(t, db, fmt.Sprintf("W%dR%dI%d", w, round, i), "own")
+						time.Sleep(5 * time.Millisecond)
+					}
+					var own, foreign, now int
+					require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FILTER (WHERE code LIKE $1), count(*) FILTER (WHERE code LIKE 'W%R%I%' AND code NOT LIKE $1), pg_backend_pid()
+						FROM currencies`, fmt.Sprintf("W%dR%dI%%", w, round)).Scan(&own, &foreign, &now))
+					require.Equal(t, 20, own)
+					require.Zero(t, foreign)
+					require.Equal(t, session, now, "the session was ended by another test")
+					if round%4 == 3 {
+						// Not reusable: the next claim drops it while others run.
+						_, err := db.Exec(ctx, "CREATE TABLE left_behind (x int)")
+						require.NoError(t, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestConnectionSlotsBelongToTests: advisory locks are re-entrant within the
+// process's one session, so the server alone would let all tests of a process
+// share one slot, and the first to end would free it.
+func TestConnectionSlotsBelongToTests(t *testing.T) {
+	const limit = 100 // more than other processes use
+	base := baseConnection(t)
+	s := &session{conn: maintenanceConn(t, base)}
+	other := &session{conn: maintenanceConn(t, base)}
+	acquire := func(owner string) int32 {
+		got, err := s.tryAcquireSlot(owner, limit)
+		require.NoError(t, err)
+		require.True(t, got)
+		return s.slots[owner].number
+	}
+	free := func(number int32) bool {
+		got, err := other.tryLock(pgtestenv.ProcessSlotLockNamespace, number)
+		require.NoError(t, err)
+		if got {
+			require.NoError(t, other.unlock(pgtestenv.ProcessSlotLockNamespace, number))
+		}
+		return got
+	}
+
+	a := acquire("TestA")
+	b := acquire("TestB")
+	require.NotEqual(t, a, b, "two tests need two slots")
+	require.Equal(t, a, acquire("TestA"), "one test needs one slot, whatever it sets up")
+
+	require.NoError(t, s.releaseSlot("TestA"))
+	require.False(t, free(a), "TestA still has a database")
+	require.NoError(t, s.releaseSlot("TestA"))
+	require.False(t, free(b), "TestB still has a database")
+	require.NoError(t, s.releaseSlot("TestB"))
+	require.Empty(t, s.slots)
+}
+
 const failingHelperEnv = "LEDGER_TEST_FAILING_HELPER"
 
 // TestFailingHelper is not a test of its own: other tests run it in a process
@@ -329,7 +416,7 @@ func runFailingHelper(t *testing.T, mode string) (output string) {
 	t.Helper()
 	baseConnection(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFailingHelper$") //nolint:gosec // this test binary
-	cmd.Env = append(os.Environ(), failingHelperEnv+"="+mode, maxProcessesEnv+"=100")
+	cmd.Env = append(os.Environ(), failingHelperEnv+"="+mode, maxTestsEnv+"=100")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit, "the helper must fail; output:\n%s", out)
@@ -382,7 +469,7 @@ func TestKilledProcessHelper(t *testing.T) {
 func TestKilledProcessFreesItsDatabases(t *testing.T) {
 	base := baseConnection(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestKilledProcessHelper$") //nolint:gosec // this test binary
-	cmd.Env = append(os.Environ(), killedHelperEnv+"=1", maxProcessesEnv+"=100")
+	cmd.Env = append(os.Environ(), killedHelperEnv+"=1", maxTestsEnv+"=100")
 	out, err := cmd.StdoutPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())

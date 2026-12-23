@@ -29,6 +29,7 @@ import (
 // is blocked at the third step, and that net entries on each account
 // dimension sum to zero after one reverse.
 func TestReversalChainIntegrity(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -77,6 +78,7 @@ func TestReversalChainIntegrity(t *testing.T) {
 // journal row and one economic side effect. Every caller should resolve to the
 // same persisted journal.
 func TestIdempotency_ConcurrentSameKey(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -143,6 +145,7 @@ func TestIdempotency_ConcurrentSameKey(t *testing.T) {
 // default partition catches inserts whose date falls outside any named range,
 // and that reads union correctly across partitions.
 func TestPartitionBoundary_DefaultCatchesOutsideRanges(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -187,6 +190,7 @@ func TestPartitionBoundary_DefaultCatchesOutsideRanges(t *testing.T) {
 // SUM(credit) per currency, holds at all times. This is the headline
 // invariant; if it ever fails, the ledger is broken.
 func TestMoneyConservation_Network(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping network conservation test in -short mode")
 	}
@@ -371,6 +375,7 @@ func setupInvariantsFixture(t testing.TB, pool *pgxpool.Pool, ctx context.Contex
 // I-15) and to uid (the external identity, I-18). event_id backfill remains
 // the single permitted update.
 func TestJournals_UpdateGuard_CoversEffectiveAtAndUID(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewLedgerStore(pool)
 	ctx := context.Background()
@@ -410,6 +415,7 @@ func TestJournals_UpdateGuard_CoversEffectiveAtAndUID(t *testing.T) {
 // booking through its full lifecycle (pending -> sent -> confirmed) and pins
 // that journal_uid stays empty at every step.
 func TestSweepBooking_NeverPostsJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -463,6 +469,7 @@ func TestSweepBooking_NeverPostsJournal(t *testing.T) {
 // sent -> confirmed, pinning JournalUID empty at every single step,
 // including the failed status and the post-retry re-attempt.
 func TestSweepBooking_NeverPostsJournal_FailedAndRetryPath(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -548,6 +555,7 @@ func TestSweepBooking_NeverPostsJournal_FailedAndRetryPath(t *testing.T) {
 // postgres/idempotency_match.go's bookingMetadataMatches deliberately
 // excludes that one key from the equality check -- see its doc comment).
 func TestDepositBooking_IdempotencyKey_StableAcrossBlockNumberChurn(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -623,6 +631,7 @@ func TestDepositBooking_IdempotencyKey_StableAcrossBlockNumberChurn(t *testing.T
 // and requires that second call to succeed and return the same booking with
 // the audit key intact -- not ErrConflict.
 func TestDepositBooking_IdempotencyKey_StableAcrossReviewAuditMetadata(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		toStatus       core.Status

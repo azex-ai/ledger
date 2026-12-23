@@ -64,6 +64,7 @@ func openReorgFor(t *testing.T, store *postgres.DepositReorgStore, bookingUID, k
 // deep-reorged credit the transaction is still off chain, and the recheck
 // keeps saying so until the booking leaves its window.
 func TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -154,6 +155,7 @@ func TestDepositReorgStore_RedetectionAfterResolveReopensUnlessHandled(t *testin
 // Falsification: compare ResolveDepositReorg on last_seen_at again (or let
 // RecordDepositReorg move state_version).
 func TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -187,6 +189,7 @@ func TestDepositReorgStore_ResolveSucceedsWhenRecheckSawNoChange(t *testing.T) {
 // with ErrConflict and the row stays open -- they re-list and decide again.
 // Resolving with the current state_version succeeds.
 func TestDepositReorgStore_ResolveRefusedWhenTheConclusionFlipped(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -235,6 +238,7 @@ func TestDepositReorgStore_ResolveRefusedWhenTheConclusionFlipped(t *testing.T) 
 // operator copied for an episode that has since been closed (by someone
 // else) and reopened cannot close the new episode they never looked at.
 func TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)
@@ -270,6 +274,7 @@ func TestDepositReorgStore_ResolveWithAnOlderEpisodesVersionNeverClosesANewOne(t
 // No change (R-1): the recheck sees the same conclusion the operator decided
 // on. The close-out must succeed in every round, whichever commits first.
 func TestDepositReorgStore_ConcurrentResolveAndRecheck(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	store := postgres.NewDepositReorgStore(pool)

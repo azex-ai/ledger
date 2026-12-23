@@ -15,6 +15,7 @@ import (
 )
 
 func TestBalanceTrends_GapFill(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -141,6 +142,7 @@ func TestBalanceTrends_GapFill(t *testing.T) {
 }
 
 func TestBalanceTrends_CurrencyTotalAcrossClassifications(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := t.Context()
 	store := postgres.NewLedgerStore(pool)
@@ -232,6 +234,7 @@ func TestBalanceTrends_CurrencyTotalAcrossClassifications(t *testing.T) {
 }
 
 func TestBalanceTrends_NoSnapshots(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -264,6 +267,7 @@ func TestBalanceTrends_NoSnapshots(t *testing.T) {
 }
 
 func TestBalanceTrends_UntilBeforeFrom(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

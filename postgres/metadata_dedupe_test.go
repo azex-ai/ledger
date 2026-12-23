@@ -37,6 +37,7 @@ import (
 // store that swallows the violation), this test goes red and the
 // documentation stops being true at the same moment.
 func TestMetadata_DedupeIsTheUniqueConstraint(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

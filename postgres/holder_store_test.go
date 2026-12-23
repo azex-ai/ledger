@@ -99,6 +99,7 @@ func (f holderFixture) deposit(t *testing.T, ctx context.Context, key string, am
 }
 
 func TestHolderTransactionsProjection(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 
 	// (1) Simple inbound deposit: +100 USD.
@@ -185,6 +186,7 @@ func TestHolderTransactionsProjection(t *testing.T) {
 // exact value pass through untouched -- proving the 'other' fallback above
 // is specific to untagged rows, not a blanket rewrite.
 func TestHolderTransactionsKindIsExplicitVocabulary(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 
 	j := f.post(t, ctx, f.jtWD, "ht-kind-wd", []core.EntryInput{
@@ -200,6 +202,7 @@ func TestHolderTransactionsKindIsExplicitVocabulary(t *testing.T) {
 }
 
 func TestHolderTransactionsCursor(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 
 	// 5 deposits, then a zero-net lock journal, then 2 more deposits.
@@ -244,6 +247,7 @@ func TestHolderTransactionsCursor(t *testing.T) {
 }
 
 func TestHolderKindLabelFallback(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 	cls := postgres.NewClassificationStore(f.pool)
 
@@ -282,6 +286,7 @@ func TestHolderKindLabelFallback(t *testing.T) {
 }
 
 func TestHolderBalancesAndHolds(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 	reserver := postgres.NewReserverStore(f.pool, f.ledger, postgres.NewVerifiedBalanceStore(f.pool, nil))
 
@@ -347,6 +352,7 @@ func TestHolderBalancesAndHolds(t *testing.T) {
 // flow through the facade, so it is measuring the presets a consumer actually
 // installs and not a hand-built fixture.
 func TestHolderStatement_ExplainsEveryMovementOfTheBalance(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -419,6 +425,7 @@ func TestHolderStatement_ExplainsEveryMovementOfTheBalance(t *testing.T) {
 // them as one of "their" currencies -- a wallet tab whose balance is zero and
 // always will be.
 func TestHolderCurrencies_IgnoresMemoOnlyCurrencies(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 
 	// EUR: only a memo-tagged fee_expense entry, no spendable position.
@@ -452,6 +459,7 @@ func TestHolderCurrencies_IgnoresMemoOnlyCurrencies(t *testing.T) {
 // which maps to a non-retryable 500 -- never core.ErrInvalidInput, which
 // maps to 10001 and would blame the holder's request for the server's row.
 func TestHolderTransactions_UndecodableStoredQuotesIsCorruptData(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 	j := f.deposit(t, ctx, "ht-corrupt-quotes", 100)
 
@@ -492,6 +500,7 @@ func TestHolderTransactions_UndecodableStoredQuotesIsCorruptData(t *testing.T) {
 // says so (quotes_omitted), while a journal that is one holder's alone keeps
 // its quotes.
 func TestHolderTransactions_QuotesOnlyOnASingleHolderJournal(t *testing.T) {
+	t.Parallel()
 	f, ctx := seedHolderFixture(t)
 	holderA, holderB := f.holder, f.holder+1
 

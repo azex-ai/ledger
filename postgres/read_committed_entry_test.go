@@ -53,6 +53,7 @@ func repeatableReadDefaultPool(t *testing.T, base *pgxpool.Pool) *pgxpool.Pool {
 // service.ExpirationService logged one Error per reservation and released
 // nothing, leaving every expired hold in place.
 func TestStoreOpenedTransactions_IgnoreRepeatableReadServerDefault(t *testing.T) {
+	t.Parallel()
 	base := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, base, ctx)
@@ -118,6 +119,7 @@ func TestStoreOpenedTransactions_IgnoreRepeatableReadServerDefault(t *testing.T)
 // (beginReadCommitted for writes; reads that need one snapshot name
 // RepeatableRead themselves).
 func TestStoreTransactionsDeclareIsolation(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()

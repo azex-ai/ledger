@@ -102,6 +102,7 @@ func postBalancedJournal(
 // what keeps the second half from being vacuous. Without it, an INSERT that
 // failed for any unrelated reason would look like the guard working.
 func TestJournalBalanceTrigger_RejectsDirectSQLImbalance(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	store, deps := setupInvariantsFixture(t, pool, ctx)
@@ -139,6 +140,7 @@ func TestJournalBalanceTrigger_RejectsDirectSQLImbalance(t *testing.T) {
 // about rows already present -- so this scan is what covers anything that got
 // in before it, or around it.
 func TestUnbalancedJournalsFleetScan_CatchesWhatGlobalEqualityMisses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	store, deps := setupInvariantsFixture(t, pool, ctx)

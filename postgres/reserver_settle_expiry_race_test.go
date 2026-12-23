@@ -67,6 +67,7 @@ func waitLockWaiter(t *testing.T, pool *pgxpool.Pool, waitEvent string, done <-c
 // Reserve waits for tx A, sees the charge and refuses. Before the fix it ran
 // straight through, reserved the same 100 again and left available at -100.
 func TestReserver_SettleStraddlingExpiryBlocksGatedReserve(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		holder  int64
@@ -178,6 +179,7 @@ func TestReserver_SettleStraddlingExpiryBlocksGatedReserve(t *testing.T) {
 // Settle to take the balance locks first while Release still took the row
 // lock first, the two would invert against each other.
 func TestReserver_SettleChargeVsDepositsLockOrder(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupVBFixture(t, pool, ctx)

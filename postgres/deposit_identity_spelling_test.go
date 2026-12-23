@@ -26,6 +26,7 @@ import (
 // and the write, so they collide with the index; values that are not a
 // valid identity are refused.
 func TestBookingStore_DepositIdentitySpelling(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

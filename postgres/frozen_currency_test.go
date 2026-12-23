@@ -15,6 +15,7 @@ import (
 // A holder-wide freeze must judge each currency separately even when the
 // journal is balanced in every currency and the numeric sum is nonnegative.
 func TestLedgerStore_Frozen_CrossCurrencyCannotOffsetDecrease(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		points       int64

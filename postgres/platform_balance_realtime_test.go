@@ -11,6 +11,7 @@ import (
 	"github.com/azex-ai/ledger/core"
 	"github.com/azex-ai/ledger/internal/postgrestest"
 	"github.com/azex-ai/ledger/postgres"
+	"github.com/azex-ai/ledger/service"
 )
 
 // Confirms that GetPlatformBalances reflects a freshly-posted journal
@@ -18,6 +19,7 @@ import (
 // checkpoint. The old (cached) implementation would have reported zero for the
 // brand-new account because there is no balance_checkpoints row yet.
 func TestPlatformBalance_RealtimeReflectsUnrolledJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -109,6 +111,7 @@ func TestPlatformBalance_RealtimeReflectsUnrolledJournal(t *testing.T) {
 // second read with no rollup tick between them. This exercises the
 // continuously-updating real-time property.
 func TestPlatformBalance_RealtimeReflectsSecondJournal(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -164,10 +167,68 @@ func TestPlatformBalance_RealtimeReflectsSecondJournal(t *testing.T) {
 		"second read should see both journals: expected 350, got %s", pb2.UserSide["mw_rt2"])
 }
 
+// The breakdown adds the entries after each checkpoint to the checkpoint's
+// balance. The entry a checkpoint ends at is already in that balance: a
+// boundary of `id >= last_entry_id` would count it twice. The other tests in
+// this file never see that, because they have no checkpoints.
+func TestPlatformBalance_CountsTheEntryAtTheCheckpointOnce(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.SetupDB(t)
+	ctx := context.Background()
+
+	ledgerStore := postgres.NewLedgerStore(pool)
+	pbStore := postgres.NewPlatformBalanceStore(pool)
+	rollup := postgres.NewRollupAdapter(pool)
+	rollupSvc := service.NewRollupService(rollup, rollup, rollup, rollup, core.NewEngine())
+
+	currency := postgrestest.SeedCurrency(t, pool, "USDT-CP", "Tether USD Checkpoint")
+	wallet := postgrestest.SeedClassificationWithRole(t, pool, "wallet_cp", "Wallet CP", "credit", false, "available")
+	custodial := postgrestest.SeedClassification(t, pool, "custodial_cp", "Custodial CP", "debit", true)
+	journalType := postgrestest.SeedJournalType(t, pool, "deposit_cp", "Deposit CP")
+
+	const user = int64(7003)
+	system := core.SystemAccountHolder(user)
+	post := func(amount int64) {
+		t.Helper()
+		_, err := ledgerStore.PostJournal(ctx, core.JournalInput{
+			JournalTypeUID: journalType,
+			IdempotencyKey: postgrestest.UniqueKey("cp-deposit"),
+			Entries: []core.EntryInput{
+				{AccountHolder: system, CurrencyUID: currency, ClassificationUID: custodial, EntryType: core.EntryTypeDebit, Amount: decimal.NewFromInt(amount)},
+				{AccountHolder: user, CurrencyUID: currency, ClassificationUID: wallet, EntryType: core.EntryTypeCredit, Amount: decimal.NewFromInt(amount)},
+			},
+			Source: "test",
+		})
+		require.NoError(t, err)
+	}
+	checkBothSides := func(want int64, when string) {
+		t.Helper()
+		pb, err := pbStore.GetPlatformBalances(ctx, currency)
+		require.NoError(t, err)
+		assert.Truef(t, pb.UserSide["wallet_cp"].Equal(decimal.NewFromInt(want)), "%s: user side: want %d, got %s", when, want, pb.UserSide["wallet_cp"])
+		assert.Truef(t, pb.SystemSide["custodial_cp"].Equal(decimal.NewFromInt(want)), "%s: system side: want %d, got %s", when, want, pb.SystemSide["custodial_cp"])
+	}
+
+	post(500)
+	_, err := rollupSvc.ProcessBatch(ctx, 10)
+	require.NoError(t, err)
+	var atLastEntry int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM balance_checkpoints cp
+		JOIN journal_entries je ON je.id = cp.last_entry_id AND je.account_holder = cp.account_holder
+		WHERE cp.balance = 500 AND cp.account_holder IN ($1, $2)`, user, system).Scan(&atLastEntry))
+	require.Equal(t, 2, atLastEntry, "test invalid: both checkpoints must end at an entry of their own")
+
+	checkBothSides(500, "nothing after the checkpoint")
+	post(300)
+	checkBothSides(800, "one entry after the checkpoint")
+}
+
 // Confirms SolvencyCheck is realtime: a journal that grants user balance
 // without backing it with custodial — making liability exceed custodial — is
 // detected immediately, no rollup tick required.
 func TestPlatformBalance_RealtimeSolvencyCheck(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

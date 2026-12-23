@@ -33,6 +33,7 @@ func (l *recordingLogger) Warn(msg string, _ ...any) {
 // was no way to observe where a claim-lost warning went except by reading
 // stdout of the process-wide slog default, which is exactly the bug.
 func TestEventStore_Warn_RoutesThroughInjectedLogger(t *testing.T) {
+	t.Parallel()
 	s := &EventStore{}
 	logger := &recordingLogger{}
 
@@ -52,6 +53,7 @@ func TestEventStore_Warn_RoutesThroughInjectedLogger(t *testing.T) {
 // silently start dropping these warnings -- it keeps going to
 // slog.Default(), the same place they always went.
 func TestEventStore_Warn_FallsBackToSlogDefaultWhenNoLoggerSet(t *testing.T) {
+	t.Parallel()
 	s := &EventStore{} // logger is nil -- SetLogger was never called
 	assert.NotPanics(t, func() {
 		s.warn("postgres: mark event retry: claim lost, outcome dropped", "event_id", int64(7))
@@ -68,6 +70,7 @@ func TestEventStore_Warn_FallsBackToSlogDefaultWhenNoLoggerSet(t *testing.T) {
 // would still compile and "work" for every OTHER call site, while this one
 // quietly stopped respecting it.
 func TestEventStore_ClaimLostWarnings_UseStoreWarnNotPackageSlog(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("event_store.go")
 	require.NoError(t, err)
 	found := 0

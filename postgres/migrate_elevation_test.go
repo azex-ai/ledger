@@ -41,6 +41,7 @@ import (
 )
 
 func TestMigrate_LeavesTheRoleGraphUntouchedWhenTheRunFails(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 	raw := postgrestest.SetupRawDB(t)
 
@@ -79,6 +80,7 @@ func TestMigrate_LeavesTheRoleGraphUntouchedWhenTheRunFails(t *testing.T) {
 }
 
 func TestPrepareLedgerOwnerIdentity_GrantsTheNarrowestMembershipThatWorks(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	ctx := context.Background()
 	raw := postgrestest.SetupRawDB(t)
 	require.NoError(t, postgres.Migrate(raw))
@@ -129,6 +131,7 @@ func TestPrepareLedgerOwnerIdentity_GrantsTheNarrowestMembershipThatWorks(t *tes
 }
 
 func TestRevokeLedgerOwner_FailureIsReportedNotSwallowed(t *testing.T) {
+	// Not parallel: it changes and compares the server-wide ledger_owner membership.
 	raw := postgrestest.SetupRawDB(t)
 	require.NoError(t, postgres.Migrate(raw))
 

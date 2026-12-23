@@ -78,6 +78,7 @@ func nullableColumnExceptions() map[[2]string]bool {
 // doc). Fail-closed: an unrecognized nullable column is reported by name
 // rather than ignored, and a missing expected exception is reported too.
 func TestSchema_NullableColumnsExactlyMatchI7Exceptions(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

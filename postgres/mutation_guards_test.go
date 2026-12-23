@@ -24,6 +24,7 @@ import (
 // no legitimate mutation path anywhere in the codebase. Flipping it
 // retroactively reinterprets every historical rollup for that classification.
 func TestClassificationsGuard_NormalSideImmutable(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -39,6 +40,7 @@ func TestClassificationsGuard_NormalSideImmutable(t *testing.T) {
 // roles or reverting to ” -- silently re-buckets the holder-facing
 // available/pending/locked breakdown.
 func TestClassificationsGuard_BalanceRoleOnlyUpgradesFromEmpty(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -62,6 +64,7 @@ func TestClassificationsGuard_BalanceRoleOnlyUpgradesFromEmpty(t *testing.T) {
 // A3a: reservations' dimension/identity columns have no legitimate mutation
 // path (InsertReservation is the only writer of any of them).
 func TestReservationsGuard_DimensionColumnsImmutable(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -91,6 +94,7 @@ func TestReservationsGuard_DimensionColumnsImmutable(t *testing.T) {
 // tampering -- SettlePartial's own precondition already guarantees this at
 // the application layer; the guard makes it a DB-level fact.
 func TestReservationsGuard_SettledAmountMustNotDecrease(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -115,6 +119,7 @@ func TestReservationsGuard_SettledAmountMustNotDecrease(t *testing.T) {
 // A3c: reservations.journal_id is set-once (NULL -> non-NULL only), matching
 // the FK-target-exception shape used elsewhere (018/035).
 func TestReservationsGuard_JournalIDSetOnce(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -139,6 +144,7 @@ func TestReservationsGuard_JournalIDSetOnce(t *testing.T) {
 // core/reserve.go (reservationTransitions). settled/settling have no
 // outgoing edge back to active.
 func TestReservationsGuard_StatusWhitelist(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -175,6 +181,7 @@ func TestReservationsGuard_StatusWhitelist(t *testing.T) {
 // trigger. Reuses the same ledger_block_mutation() function journal_entries
 // relies on.
 func TestPeriodClosesGuard_NoUpdateNoDelete(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -198,6 +205,7 @@ func TestPeriodClosesGuard_NoUpdateNoDelete(t *testing.T) {
 // comparison list, so ANY UPDATE (including reassigning it to a different
 // event) silently passed.
 func TestJournalsGuard_EventIDSetOnce(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -278,6 +286,7 @@ func TestJournalsGuard_EventIDSetOnce(t *testing.T) {
 // about yet must still be protected by default -- fail-closed by
 // construction, not by someone remembering to add it to a list.
 func TestJournalsGuard_FutureColumnsProtectedByDefault(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // adds a column
 	ctx := context.Background()
 

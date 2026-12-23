@@ -40,6 +40,7 @@ import (
 // validation, classification wiring, or template rendering trips this
 // test), not an aspirational "correct" sign.
 func TestInstallExtendedPresets_PostsAgainstRealPostgres(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -212,6 +213,7 @@ func TestInstallExtendedPresets_PostsAgainstRealPostgres(t *testing.T) {
 }
 
 func TestInstallDefaultTemplatePresets(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -394,6 +396,7 @@ func TestInstallDefaultTemplatePresets(t *testing.T) {
 }
 
 func TestExecuteDepositTolerancePlan(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -514,6 +517,7 @@ func TestExecuteDepositTolerancePlan(t *testing.T) {
 }
 
 func TestExecuteDepositTolerancePlan_BatchRollbackOnFailure(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -589,6 +593,7 @@ func TestExecuteDepositTolerancePlan_BatchRollbackOnFailure(t *testing.T) {
 // balance_role existed (role ”) is retagged in place by preset install; a
 // conflicting non-empty role is rejected instead of silently re-bucketed.
 func TestInstallPresets_BalanceRoleUpgradeAndConflict(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -639,6 +644,7 @@ func TestInstallPresets_BalanceRoleUpgradeAndConflict(t *testing.T) {
 // row that was tagged with a non-” role from the start (e.g. a different,
 // earlier preset install choosing a different role for the same code).
 func TestInstallPresets_BalanceRoleConflictAtCreation(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -663,6 +669,7 @@ func TestInstallPresets_BalanceRoleConflictAtCreation(t *testing.T) {
 // BalanceRole's), and a pre-existing row whose holder_kind already
 // disagrees with the preset is rejected rather than silently overwritten.
 func TestInstallPresets_HolderKindUpgradeAndConflict(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -697,6 +704,7 @@ func TestInstallPresets_HolderKindUpgradeAndConflict(t *testing.T) {
 // re-tagged -- the journal-type counterpart of
 // TestInstallPresets_BalanceRoleConflictAtCreation above.
 func TestInstallPresets_HolderKindConflictAtCreation(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

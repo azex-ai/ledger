@@ -49,6 +49,7 @@ import (
 // doc comment) to a different precision/scale must fail here, not silently
 // truncate money at the 1e-18 place.
 func TestSchema_NumericColumnsAreExactly30_18(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -87,6 +88,7 @@ func TestSchema_NumericColumnsAreExactly30_18(t *testing.T) {
 // `real`, or (Postgres has no bare `float` type, but guard the name anyway)
 // `float`. shopspring/decimal round-trips through NUMERIC only.
 func TestSchema_NoFloatTypedColumns(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -165,6 +167,7 @@ func hasMoneyNameToken(column string) bool {
 // Fail-closed by name: a column whose name says money must be
 // numeric(30,18), or be classified in notMoneyColumns with a reason.
 func TestSchema_MoneyNamedColumnsAreNumeric30_18(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

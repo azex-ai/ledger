@@ -32,6 +32,7 @@ import (
 // (TestSystemRollupService_MultipleAccounts) mocks
 // AggregateCheckpointsByClassification itself and never runs the real SQL.
 func TestRollupAdapter_AggregateCheckpointsByClassification_SumsAcrossHolders(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	adapter := postgres.NewRollupAdapter(pool)

@@ -39,6 +39,7 @@ import (
 // into this table (TemplateStore.CreateTemplate) writes the lines inside the
 // transaction that creates the template.
 func TestTemplateLineCannotBeAppendedAfterInstall(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -129,6 +130,7 @@ func TestTemplateLineCannotBeAppendedAfterInstall(t *testing.T) {
 // through is recorded" -- is the whole defence. Before 029 that promise was
 // written in UPDATE semantics and config_table_changes stayed at zero rows.
 func TestConfigTableInsertsLeaveAForensicRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -175,6 +177,7 @@ func TestConfigTableInsertsLeaveAForensicRow(t *testing.T) {
 // exists, but not for a new one. The append is legitimate (that is what
 // registration is), which is exactly why the record matters.
 func TestDepositAddressRegistrationIsAudited(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -207,6 +210,7 @@ func TestDepositAddressRegistrationIsAudited(t *testing.T) {
 // already confirming, already linked to a journal, or already part-settled
 // -- and it pins the invariant CreateBooking has always held.
 func TestBookingIsBornAtTheStartOfItsLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -301,6 +305,7 @@ func TestBookingIsBornAtTheStartOfItsLifecycle(t *testing.T) {
 // ungated Reserve path's hold -- reads status and settled_amount, so a
 // born-settled row is a hold that never existed.
 func TestReservationIsBornActiveAndUnsettled(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -355,6 +360,7 @@ func TestReservationIsBornActiveAndUnsettled(t *testing.T) {
 // booking, no event, no journal, no entry, so no reconciliation check can
 // see it -- while the funds are still swept into treasury.
 func TestChainCursorCannotJumpAndEveryMoveIsRecorded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -455,6 +461,7 @@ func TestChainCursorCannotJumpAndEveryMoveIsRecorded(t *testing.T) {
 // in a threat model whose premise is that the application's credential is
 // the attacker. What the database enforced was UNIQUE(seq).
 func TestAttestationInsertMustExtendTheChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -537,6 +544,7 @@ func TestAttestationInsertMustExtendTheChain(t *testing.T) {
 // The finding asked for this by name: "an owner-only, audited procedure to
 // quarantine the poison row, otherwise this is irreversible".
 func TestPoisonedAttestationTailHasAWayBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
@@ -626,6 +634,7 @@ func TestPoisonedAttestationTailHasAWayBack(t *testing.T) {
 // relations, each taking ACCESS EXCLUSIVE on journal_entries, none of them
 // droppable by the credential that caused it.
 func TestRebalanceDefaultPartitionIsBoundedByData(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // adds partitions
 	appPool := newAppPool(t, pool)       //nolint:gosec

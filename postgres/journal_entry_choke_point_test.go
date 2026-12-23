@@ -32,6 +32,7 @@ import (
 // lock -- fails this test immediately instead of silently reopening the I-5
 // race the day someone adds one.
 func TestInsertJournalEntry_SingleChokePoint(t *testing.T) {
+	t.Parallel()
 	// parser.ParseDir is deprecated (doesn't consider build tags); this
 	// package has none, and pulling in golang.org/x/tools/go/packages for a
 	// single test-only AST scan isn't warranted (pkg-first: use what's

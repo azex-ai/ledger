@@ -40,6 +40,7 @@ import (
 //     inside an open transaction, the exact violation this test exists to
 //     prevent.
 func TestReserve_RequireVerifiedBalance_RejectsOnTransactionBoundStore(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

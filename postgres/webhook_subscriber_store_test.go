@@ -70,6 +70,7 @@ func seedPendingEvent(t *testing.T, pool *pgxpool.Pool, classCode string) {
 }
 
 func TestWebhookSubscriberStore_RecordDeliveryStatus(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -116,6 +117,7 @@ func TestWebhookSubscriberStore_RecordDeliveryStatus(t *testing.T) {
 // the subscriber row — this is the actual behavior operators rely on in
 // docs/RUNBOOK.md §5.
 func TestWebhookDeliverer_RecordsDeliveryStatus_EndToEnd(t *testing.T) {
+	t.Parallel()
 	// Each subtest gets its own database — a shared one would leave the prior
 	// subtest's subscriber row (and its now-closed httptest server) active,
 	// so the second subtest's ProcessBatch would also try (and fail) to
@@ -190,6 +192,7 @@ func TestWebhookDeliverer_RecordsDeliveryStatus_EndToEnd(t *testing.T) {
 // identical nonce inside the retention window is a replay and must report
 // stale (the HTTP handler turns that into a 409).
 func TestWebhookSubscriberStore_TryRecordNonce_RejectsReplay(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	store := postgres.NewWebhookSubscriberStore(pool)
 	ctx := context.Background()

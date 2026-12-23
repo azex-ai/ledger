@@ -133,6 +133,7 @@ func waitUntilExpired(t *testing.T, pool *pgxpool.Pool, reservationUID string) {
 // own grants allow. It is here so that attempt cannot be reintroduced as an
 // optimization for the conservative rule that replaced it.
 func TestReserve_RequireVerifiedBalance_HoldSurvivesStatusTamper(t *testing.T) {
+	t.Parallel()
 	variants := []struct {
 		name   string
 		holder int64
@@ -216,6 +217,7 @@ func TestReserve_RequireVerifiedBalance_HoldSurvivesStatusTamper(t *testing.T) {
 // gate ignores them. Only expires_at -- which no credential can change --
 // discharges the hold.
 func TestReserve_RequireVerifiedBalance_HoldClearsOnlyAtExpiry(t *testing.T) {
+	t.Parallel()
 	t.Run("a legitimate Release does not give the funds back before expiry", func(t *testing.T) {
 		pool := postgrestest.SetupDB(t)
 		ctx := context.Background()
@@ -295,6 +297,7 @@ func TestReserve_RequireVerifiedBalance_HoldClearsOnlyAtExpiry(t *testing.T) {
 // wind an expired reservation down. Refusing them would leave every expired
 // settling reservation stuck in settling, failing on every sweep.
 func TestReserverStore_Settle_RefusesExpiredReservation(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	h := setupHoldFixture(t, pool, 9414, "ed25519-hold-expired-settle", 10000)
@@ -344,6 +347,7 @@ func TestReserverStore_Settle_RefusesExpiredReservation(t *testing.T) {
 // Release, so the settled portion is not recorded as a release). Refusing it
 // would strand every such reservation in settling forever.
 func TestReserverStore_FinalizeSettlement_AllowedAfterExpiry(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	h := setupHoldFixture(t, pool, 9415, "ed25519-hold-expired-finalize", 10000)
@@ -372,6 +376,7 @@ func TestReserverStore_FinalizeSettlement_AllowedAfterExpiry(t *testing.T) {
 // alongside the pre-transaction verification. A reservation that commits in
 // the gate's window is exactly the over-sell race I-4/I-11 exist to close.
 func TestReserve_RequireVerifiedBalance_HoldRecomputedUnderLock(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	h := setupHoldFixture(t, pool, 9412, "ed25519-hold-lock", 1000)

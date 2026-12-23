@@ -15,6 +15,7 @@ import (
 )
 
 func TestIntegration_FullLedgerFlow(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 

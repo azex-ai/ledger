@@ -11,6 +11,7 @@ import (
 )
 
 func TestIdempotentTransitionEvent(t *testing.T) {
+	t.Parallel()
 	current := &core.Booking{
 		UID:           "uid-1",
 		Status:        "confirmed",

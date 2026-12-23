@@ -38,6 +38,7 @@ func fetchAuthStatus(t testing.TB, pool *pgxpool.Pool, ctx context.Context, jour
 // exactly what financial.md forbids, and exactly what Authorize exists to
 // let callers avoid by running before RunInTx opens.
 func TestAuthorize_RejectsOnTransactionBoundStore(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -61,6 +62,7 @@ func TestAuthorize_RejectsOnTransactionBoundStore(t *testing.T) {
 // silently treated as any of the three real auth_status states -- it must
 // come from Authorize.
 func TestPostAuthorized_RejectsEmptyStatus(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	setupAuthFixture(t, pool, ctx)
@@ -80,6 +82,7 @@ func TestPostAuthorized_RejectsEmptyStatus(t *testing.T) {
 // signed at all (see the contrasting assertion in
 // TestPostJournal_TxMode_NeverSignsEvenWithAttestor below).
 func TestPostAuthorized_SignsFromTxMode(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -121,6 +124,7 @@ func TestPostAuthorized_SignsFromTxMode(t *testing.T) {
 // IS configured here, yet nothing gets signed, because this call path has
 // no safe point to do so.
 func TestPostJournal_TxMode_NeverSignsEvenWithAttestor(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -150,6 +154,7 @@ func TestPostJournal_TxMode_NeverSignsEvenWithAttestor(t *testing.T) {
 // two non-tx-mode auth_status outcomes: unsigned_no_attestor when no
 // Attestor is configured, signed when one is.
 func TestPostJournal_PoolMode_AuthStatusMatchesAttestorConfiguration(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)
@@ -171,6 +176,7 @@ func TestPostJournal_PoolMode_AuthStatusMatchesAttestorConfiguration(t *testing.
 // cannot write anything outside the three known values -- a second,
 // narrower backstop alongside the Go-level guard in postJournalWithQueries.
 func TestAuthStatus_NewColumnRejectsUnknownValue(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	f := setupAuthFixture(t, pool, ctx)

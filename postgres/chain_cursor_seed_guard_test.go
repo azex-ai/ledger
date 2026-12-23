@@ -30,6 +30,7 @@ import (
 // let this through -- the first write does not move anything, it decides
 // where moving starts.
 func TestChainCursorFirstWriteIsBoundedToo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupDB(t)
 	appPool := newAppPool(t, pool) //nolint:gosec
