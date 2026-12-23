@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/azex-ai/ledger/internal/postgrestest"
+	"github.com/azex-ai/ledger/internal/testwait"
 	"github.com/azex-ai/ledger/postgres"
 )
 
@@ -149,6 +150,7 @@ func dropMonths(t *testing.T, pool *pgxpool.Pool) {
 // The baseline creates the first months itself, not through the pinned
 // functions, so the migration connection has to be UTC on its own.
 func TestMigrate_BaselineMonthsAreUTC(t *testing.T) {
+	// Not parallel: it holds or contends for the server-wide migration lock, polled every 2 s.
 	ctx := context.Background()
 	for _, tz := range []string{shanghai, newYork} {
 		for _, from := range []string{"database default", "connection string"} {
@@ -185,6 +187,7 @@ func TestMigrate_BaselineMonthsAreUTC(t *testing.T) {
 
 // The worker extends the horizon on the host's pool, in any time zone.
 func TestPartitionFunctions_PinUTC(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tz := range []string{shanghai, newYork} {
 		t.Run(tz, func(t *testing.T) {
@@ -217,6 +220,7 @@ func TestPartitionFunctions_PinUTC(t *testing.T) {
 // The months are in 2031 so that the expectations are literal; New York
 // changes to summer time on 9 March.
 func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
+	t.Parallel()
 	up, down := migration037(t)
 	month := func(m int) time.Time { return time.Date(2031, time.Month(m), 1, 0, 0, 0, 0, time.UTC) }
 	utc := utcBounds(month(1), 4)
@@ -328,6 +332,7 @@ func TestMigration037_MovesExistingBoundsToUTC(t *testing.T) {
 // had already lapsed. The migration leaves that bound, and the repair in
 // RUNBOOK §11 works.
 func TestMigration037_LapsedHorizonIsLeftToTheRunbook(t *testing.T) {
+	t.Parallel()
 	up, _ := migration037(t)
 	pool := postgrestest.SetupFreshDB(t) // rebuilds partitions
 	ctx := context.Background()
@@ -362,6 +367,7 @@ func TestMigration037_LapsedHorizonIsLeftToTheRunbook(t *testing.T) {
 // reads journal_entries first, and all of them read the reference tables
 // before either. None of that may end in a deadlock, for either side.
 func TestMigration037_WaitsForOpenTransactions(t *testing.T) {
+	t.Parallel()
 	up, down := migration037(t)
 	january := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct{ name, holds string }{
@@ -404,6 +410,7 @@ func TestMigration037_WaitsForOpenTransactions(t *testing.T) {
 // A transaction that never ends: the migration gives up by itself, with
 // nothing changed, and does not block the ledger while it tries.
 func TestMigration037_GivesUpWithoutChanges(t *testing.T) {
+	t.Parallel()
 	up, down := migration037(t)
 	const attempts = "v_attempts CONSTANT int := 120;"
 	require.Contains(t, up, attempts)
@@ -423,7 +430,9 @@ func TestMigration037_GivesUpWithoutChanges(t *testing.T) {
 	_, err = host.Exec(ctx, "LOCK TABLE journal_entries IN ROW EXCLUSIVE MODE")
 	require.NoError(t, err)
 
-	_, err = pool.Exec(ctx, up)
+	upCtx, cancel := context.WithTimeout(ctx, testwait.Guard)
+	defer cancel()
+	_, err = pool.Exec(upCtx, up)
 	require.ErrorContains(t, err, "ledger: migration 037 could not lock")
 	require.NoError(t, host.Rollback(ctx))
 	assert.Equal(t, before, partitionBounds(t, pool))
@@ -432,6 +441,7 @@ func TestMigration037_GivesUpWithoutChanges(t *testing.T) {
 // Most databases were built in UTC. There 037 has nothing to move and must
 // not wait for, or hold up, anybody.
 func TestMigration037_TakesNoTableLockOnAUTCDatabase(t *testing.T) {
+	t.Parallel()
 	up, _ := migration037(t)
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()

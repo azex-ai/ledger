@@ -22,6 +22,7 @@ import (
 // month) -- 013 adds a check that the range must be exactly [first-of-month,
 // first-of-next-month) for the month p_name encodes.
 func TestLedgerCreateMonthlyPartition_RejectsNameRangeMismatch(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
@@ -55,6 +56,7 @@ func TestLedgerCreateMonthlyPartition_RejectsNameRangeMismatch(t *testing.T) {
 // PartitionStore.EnsureMonthlyPartitions ever actually sends) must still
 // succeed exactly as before 013.
 func TestLedgerCreateMonthlyPartition_AcceptsMatchingNameAndRange(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupFreshDB(t) // adds a partition
 	ctx := context.Background()
 
@@ -98,6 +100,7 @@ func TestLedgerCreateMonthlyPartition_AcceptsMatchingNameAndRange(t *testing.T) 
 // sibling -- and each call takes ACCESS EXCLUSIVE on journal_entries for the
 // DETACH/ATTACH dance, so a loop of them is a write-path outage.
 func TestLedgerRebalanceDefaultPartition_RejectsUnboundedRange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := postgrestest.SetupFreshDB(t) // adds partitions
 	appPool := newAppPool(t, pool)       //nolint:gosec
@@ -148,6 +151,7 @@ func TestLedgerRebalanceDefaultPartition_RejectsUnboundedRange(t *testing.T) {
 // until migration 019/021. TestObjectOwnership_... enforces this across the
 // whole catalogue; this states it for the two functions the invariant names.
 func TestPartitionFunctions_OwnedByLedgerOwner(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 
