@@ -68,6 +68,7 @@ func createdAtWithinPartition(t *testing.T, partition string) time.Time {
 // path in), and TestLedgerAppInsertsIntoPartitionCreatedAfterGrant already
 // pins that shape from the other direction.
 func TestLedgerAppCannotInsertIDDirectlyIntoAnyExistingPartition(t *testing.T) {
+	t.Parallel()
 	pool := postgrestest.SetupDB(t)
 	ctx := context.Background()
 	appPool := newAppPool(t, pool) //nolint:gosec // test-only credential

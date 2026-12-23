@@ -1591,6 +1591,61 @@ stranded backlog = every ledger read/write blocks until it commits. If the
 row count above is large, prefer a maintenance window: scale writers down,
 let the partition job run once, scale back up.
 
+### If month bounds are not UTC midnight
+
+Months built in one time zone and extended in another left hours between two
+months uncovered, or overlap. How it shows in the partition job's error, every
+12 hours:
+
+| Message | Meaning |
+|---|---|
+| `no partition of relation "journal_entries" found for row` | Entries fell between two months. They are in `journal_entries_default`: balances, reads and reconciliation are correct, and new months are still created, but the job cannot move them and fails every time |
+| `would overlap partition` | The last month ends after the next one would start |
+
+Migration 037 repairs the first for good: it closes every gap between
+consecutive months and moves the entries into their month. Before 037, leave
+the entries where they are; do not delete or re-post them. This lists bounds
+that are not UTC midnight. Before 037, no rows means it will not touch any
+month or lock any table; after 037, it shows what had to stay:
+
+```sql
+BEGIN;
+SET LOCAL TimeZone = 'UTC';
+SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) AS bounds
+FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid
+WHERE h.inhparent = 'journal_entries'::regclass
+  AND c.relname ~ '^journal_entries_y'
+  AND pg_get_expr(c.relpartbound, c.oid) !~ '-01 00:00:00\+00''\) TO \(''[0-9-]+-01 00:00:00\+00''\)$'
+ORDER BY 1;
+ROLLBACK;
+```
+
+A bound stays where an entry of a month lies between it and UTC midnight. Two
+neighbours that share such a bound are fine. Only the end of the *last* month
+blocks the next one. While the default partition is empty, create that
+next month once by hand, as `ledger_owner`, from the end shown to the
+following UTC month start; the worker continues from there:
+
+```sql
+CREATE TABLE journal_entries_y2031m02 PARTITION OF journal_entries
+    FOR VALUES FROM ('2031-02-01 05:00:00+00') TO ('2031-03-01 00:00:00+00');
+```
+
+**037 failed with `could not lock`**: a transaction stayed open on `journals`,
+`journal_entries`, `currencies` or `classifications` for the two minutes it
+tried. Nothing was applied. Find it, end it, clear the dirty mark and migrate
+again:
+
+```sql
+SELECT pid, state, now() - xact_start AS open_for, left(query, 80)
+FROM pg_stat_activity
+WHERE datname = current_database() AND xact_start IS NOT NULL ORDER BY xact_start;
+
+-- only after that error; check first that it says version 37, dirty
+SELECT version, dirty FROM schema_migrations;
+UPDATE schema_migrations SET version = 36, dirty = false WHERE version = 37 AND dirty;
+```
+
 ### Archiving old partitions
 
 The ledger is append-only, so old months are cold immutable data. When a

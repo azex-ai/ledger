@@ -73,7 +73,7 @@ func TestMigrate_SecondLedgerDatabaseOnACluster(t *testing.T) {
 	stripLedgerOwnerSetOption(t, admin, runner)
 	waitForNoSessionsAs(t, admin, runner)
 
-	membersBefore := ledgerOwnerMembership(t, admin)
+	membersBefore := ledgerOwnerMembership(t, admin, runner)
 
 	require.NoError(t, postgres.Migrate(runnerURL),
 		"a second ledger database on a cluster that already has the roles must install; before this, 001 died inside "+
@@ -95,7 +95,7 @@ func TestMigrate_SecondLedgerDatabaseOnACluster(t *testing.T) {
 	`).Scan(&unowned))
 	assert.Zero(t, unowned)
 
-	assert.Equal(t, membersBefore, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, membersBefore, ledgerOwnerMembership(t, admin, runner),
 		"the membership the install arranged for itself must be handed back -- including the one arranged before 001")
 }
 
@@ -188,7 +188,7 @@ func TestMigrate_RefusesASessionClaimingTheMigrationApplicationName(t *testing.T
 	runner, runnerURL := newMigrationRunner(t, admin, raw, "ledger_squat")
 	applyBaselineAsRunner(t, admin, runner, runnerURL)
 
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	// The application pool, online on the migration credential, calling
 	// itself what Migrate calls itself. One `SET` is the whole attack.
@@ -210,7 +210,7 @@ func TestMigrate_RefusesASessionClaimingTheMigrationApplicationName(t *testing.T
 	assert.Contains(t, err.Error(), "pg_stat_activity")
 	assert.Contains(t, err.Error(), "MIGRATE_DATABASE_URL")
 
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner),
 		"a refused run must not have arranged anything first")
 	var version int
 	require.NoError(t, admin.QueryRow(ctx, "SELECT version FROM schema_migrations").Scan(&version))
@@ -229,7 +229,7 @@ func TestMigrate_RefusesASessionClaimingTheMigrationApplicationName(t *testing.T
 	require.NoError(t, app.Close(ctx))
 	waitForNoSessionsAs(t, admin, runner)
 	require.NoError(t, postgres.Migrate(runnerURL))
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin))
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner))
 
 	var dirty bool
 	require.NoError(t, admin.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations").Scan(&version, &dirty))

@@ -58,7 +58,7 @@ func TestMigrate_LeavesTheRoleGraphUntouchedWhenTheRunFails(t *testing.T) {
 	// itself a membership -- the one with something to leave behind.
 	stripLedgerOwnerSetOption(t, admin, runner)
 
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	// The injected failure, chosen because it aborts inside the run rather
 	// than before it: golang-migrate refuses to touch a database another run
@@ -70,7 +70,7 @@ func TestMigrate_LeavesTheRoleGraphUntouchedWhenTheRunFails(t *testing.T) {
 	err = postgres.Migrate(runnerURL)
 	require.Error(t, err, "sanity: this run has to fail, or the release below is trivially satisfied")
 
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner),
 		"a failed run must not leave the credential holding anything: pg_auth_members has to be exactly where it started")
 
 	var inherits bool
@@ -100,7 +100,7 @@ func TestPrepareLedgerOwnerIdentity_GrantsTheNarrowestMembershipThatWorks(t *tes
 	defer unlock()
 
 	stripLedgerOwnerSetOption(t, admin, runner)
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	setRole, granted, err := postgres.PrepareLedgerOwnerIdentityForTest(runnerURL)
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestPrepareLedgerOwnerIdentity_GrantsTheNarrowestMembershipThatWorks(t *tes
 	assert.False(t, inherits, "so an ordinary statement from any other session on this credential still fails the ownership check")
 
 	require.NoError(t, postgres.RevokeLedgerOwnerForTest(runnerURL, granted))
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin), "and the round trip puts the role graph back")
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner), "and the round trip puts the role graph back")
 }
 
 func TestRevokeLedgerOwner_FailureIsReportedNotSwallowed(t *testing.T) {

@@ -184,3 +184,16 @@ func AcquireClusterLockSharedForTest(databaseURL string) (func(), error) {
 		time.Sleep(clusterLockPollInterval)
 	}
 }
+
+// ApplyBaselineForTest runs 001_baseline alone, the way MigrateContext does.
+// The later migrations move month bounds, so only this shows what the
+// baseline itself creates. It holds the cluster migration lock, as Migrate
+// does: 001 creates the server-wide roles when they are missing.
+func ApplyBaselineForTest(databaseURL string) error {
+	unlock, err := AcquireClusterLockForTest(databaseURL)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return applyBaseline(databaseURL, newMigrateRun())
+}

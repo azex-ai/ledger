@@ -785,8 +785,9 @@ func TestOnchain_Watch_SkipsWhenAnotherReplicaHoldsTheLock(t *testing.T) {
 		_ = conn.QueryRow(ctx, "SELECT pg_advisory_unlock($1)", lockKey).Scan(&released)
 	}()
 
+	// The second skip: by then the first tick has ended, scan included.
 	require.NoError(t, testwait.RunUntil(t, h.svc.Run, func() bool {
-		return h.metrics.skippedCount(fmt.Sprintf("onchain_watch:%d", chainID)) > 0
+		return h.metrics.skippedCount(fmt.Sprintf("onchain_watch:%d", chainID)) > 1
 	}))
 
 	assert.Empty(t, h.reader.fetchWindows(),

@@ -18,6 +18,15 @@ below note which artifact a change affects.
 
 ### Changed
 
+- Run migration 037. Month partitions of `journal_entries` start and end at
+  UTC midnight whatever the time zone of the session that creates them (I-13).
+  On a database built in UTC it only sets the time zone of two functions. On
+  one built in another time zone it also detaches and re-attaches the months
+  with UTC bounds, and puts entries that fell between two months into their
+  month; `journal_entries` and the tables it refers to are locked meanwhile
+  (BREAKING.md). `Migrate` now runs its sessions in UTC, also when the
+  URL, the role or the database sets another time zone.
+
 - The `snapshot_integrity` reconciliation check ends the snapshot day at
   midnight UTC, as the snapshot writer does, instead of at midnight in the
   database session's time zone. On a session not in UTC it reported correct
