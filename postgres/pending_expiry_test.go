@@ -97,15 +97,6 @@ func (f pendingExpiryFixture) mark(t *testing.T) time.Time {
 	return now
 }
 
-// sweep runs the timeout sweeper with cutoff, everything created before it
-// being past the threshold.
-func (f pendingExpiryFixture) sweep(t *testing.T, ps *postgres.PendingStore, cutoff time.Time) int {
-	t.Helper()
-	n, err := postgres.ExpirePendingBeforeForTest(context.Background(), ps, cutoff)
-	require.NoError(t, err)
-	return n
-}
-
 // TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettled
 // pins F7 (2026-12-21 race audit, db-concurrency/report.md) -- the case the
 // audit reproduced. The sweeper used to pick the OLDEST deposit_pending
@@ -126,7 +117,8 @@ func TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettl
 	cutoff := f.mark(t)
 	f.add(t, user, 100, "f7a-fresh-add")
 
-	cancelled := f.sweep(t, f.ps, cutoff)
+	cancelled, err := postgres.ExpirePendingBeforeForTest(context.Background(), f.ps, cutoff)
+	require.NoError(t, err)
 	assert.Zero(t, cancelled, "nothing older than the threshold is still pending")
 	bal := f.pending(t, user)
 	assert.True(t, bal.Equal(decimal.NewFromInt(100)),
@@ -147,7 +139,8 @@ func TestPendingStore_ExpirePendingOlderThan_PartialSettleCancelsOnlyStaleRemain
 	cutoff := f.mark(t)
 	f.add(t, user, 50, "f7b-fresh-add")
 
-	cancelled := f.sweep(t, f.ps, cutoff)
+	cancelled, err := postgres.ExpirePendingBeforeForTest(context.Background(), f.ps, cutoff)
+	require.NoError(t, err)
 	assert.Equal(t, 1, cancelled)
 	bal := f.pending(t, user)
 	assert.True(t, bal.Equal(decimal.NewFromInt(50)),
@@ -291,7 +284,8 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 	f.confirm(t, stuck, 100, "f7e-stuck-fresh-confirm") // the active depositor's next deposit
 	f.add(t, control, 40, "f7e-control-fresh-add")      // ordinary fresh pending
 
-	cancelled := f.sweep(t, ps, cutoff)
+	cancelled, err := postgres.ExpirePendingBeforeForTest(context.Background(), ps, cutoff)
+	require.NoError(t, err)
 	assert.Zero(t, cancelled, "known limit: the stuck 100 is not provably stale, so nothing is released")
 	assert.True(t, f.pending(t, stuck).Equal(decimal.NewFromInt(100)))
 	assert.True(t, f.pending(t, control).Equal(decimal.NewFromInt(40)), "fresh money is never released")
@@ -312,7 +306,8 @@ func TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending(t
 		Reason: "stuck pending, verified never arrived", IdempotencyKey: postgrestest.UniqueKey("f7e-operator-cancel"), Source: "operator",
 	})
 	require.NoError(t, err)
-	f.sweep(t, ps, cutoff)
+	_, err = postgres.ExpirePendingBeforeForTest(context.Background(), ps, cutoff)
+	require.NoError(t, err)
 	assert.Zero(t, rec.last(t), "cleared once the operator released it")
 	blocked, err = postgres.ListPendingExpiryBlockedBeforeForTest(ctx, ps, cutoff)
 	require.NoError(t, err)
@@ -392,7 +387,8 @@ func TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit(t *test
 			// A sweeper that lost every race on some holder leaves it to the
 			// next call: run one more, uncontended, before judging the end
 			// state.
-			f.sweep(t, f.ps, cutoff)
+			_, err := postgres.ExpirePendingBeforeForTest(context.Background(), f.ps, cutoff)
+			require.NoError(t, err)
 
 			var sweptFirst, confirmedFirst int
 			for i := range holders {

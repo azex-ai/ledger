@@ -309,6 +309,47 @@ New: `JournalFullyReversed`, `RecordDepositReorgObservation`,
 `ListPendingExpiryBlocked`, `PendingExpiryCutoff`.
 `ListPendingExpiryCandidates` was rewritten (same parameters and row). Use the `postgres` store methods instead.
 
+### `core.ConfirmPendingInput` / `core.CancelPendingInput` gain `PendingJournalUID`; the sweeper releases per deposit; migration 037
+
+Additive for callers: `PendingJournalUID` is optional, `""` keeps the old
+behaviour. Set it to the `UID` of the journal `AddPending` returned for the
+deposit the call settles. What changes:
+
+- A named call is recorded under the reserved metadata key
+  `core.PendingJournalUIDKey` (`pending_journal_uid`) and must fit what is
+  still open on that deposit: a deposit_pending journal of the same holder
+  and currency (else `core.ErrInvalidInput`) with at least `Amount` not yet
+  drained by calls naming it (else `core.ErrInsufficientBalance`, even when
+  the dimension's balance would cover it). A malformed uid is
+  `core.ErrInvalidInput`.
+- **Breaking:** `Metadata` may no longer carry `pending_journal_uid` on
+  `ConfirmPendingInput` / `CancelPendingInput` (`core.ErrInvalidInput`); use
+  the field.
+- Idempotency covers the name: replaying a key with another (or no)
+  `PendingJournalUID` is `core.ErrConflict`.
+- `postgres.PendingStore.ExpirePendingOlderThan` releases each pending
+  credit older than the threshold separately, by its own
+  `deposit_release_pending` journal named to it (metadata
+  `pending_journal_uid`, `reason=expired`), keyed
+  `pending:expire:holder=<h>:currency=<uid>:lot=<deposit uid>:through_entry=<id>`.
+  The returned count is release journals, so one dimension can contribute
+  more than one. Unnamed confirms and cancels are charged to the oldest
+  deposits first, which with no names at all is exactly the previous rule.
+  See I-72.
+- `core.Metrics.PendingExpiryBlocked` / `ListPendingExpiryBlocked` now count
+  only dimensions that also had an unnamed drain inside the threshold; a
+  caller naming every deposit keeps them at zero.
+
+Migration 037 (`037_pending_lots`) adds the SQL function
+`ledger_pending_lots(bigint, bigint, bigint)` (EXECUTE for `ledger_app` and
+`ledger_ro`). No table or data change; down drops the function.
+
+Generated code: `sqlcgen.Queries.GetPendingExpiryState`
+(`GetPendingExpiryStateParams`, `GetPendingExpiryStateRow`) is removed.
+New: `sqlcgen.Queries.ListPendingLots` (`ListPendingLotsParams`,
+`ListPendingLotsRow`). `sqlcgen.Queries.ListPendingExpiryCandidates` and
+`sqlcgen.Queries.ListPendingExpiryBlocked` keep their parameters and rows.
+
 ### Generated PostgreSQL queries
 
 Applications using the supported Go facade need no generated-code changes.

@@ -73,7 +73,8 @@ func TestPendingStore_ExpirePendingOlderThan_FrequentDepositorOldStuckDepositRel
 	f.add(t, user, 30, "r2a-fresh-inflight")
 	require.True(t, f.pending(t, user).Equal(decimal.NewFromInt(130)))
 
-	released := f.sweep(t, ps, cutoff)
+	released, err := postgres.ExpirePendingBeforeForTest(context.Background(), ps, cutoff)
+	require.NoError(t, err)
 	assert.Equal(t, 1, released, "exactly the stuck deposit is released")
 	assert.True(t, f.pending(t, user).Equal(decimal.NewFromInt(30)),
 		"the stuck 100 leaves, the fresh 30 stays; pending=%s", f.pending(t, user))
@@ -83,7 +84,9 @@ func TestPendingStore_ExpirePendingOlderThan_FrequentDepositorOldStuckDepositRel
 	assert.Equal(t, int64(0), rec.last(t), "nothing is blocked once confirms name their deposit")
 
 	// Replay: the same sweep again posts nothing.
-	assert.Zero(t, f.sweep(t, ps, cutoff))
+	released2, err := postgres.ExpirePendingBeforeForTest(context.Background(), ps, cutoff)
+	require.NoError(t, err)
+	assert.Zero(t, released2)
 	assert.Len(t, f.releaseJournals(t, user), 1)
 	assert.True(t, f.pending(t, user).Equal(decimal.NewFromInt(30)))
 }
@@ -103,7 +106,9 @@ func TestPendingStore_ExpirePendingOlderThan_ReleasesEachTimedOutDepositOfADimen
 	cutoff := f.mark(t)
 	f.add(t, user, 5, "r2b-fresh")
 
-	assert.Equal(t, 3, f.sweep(t, f.ps, cutoff))
+	released3, err := postgres.ExpirePendingBeforeForTest(context.Background(), f.ps, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 3, released3)
 	assert.True(t, f.pending(t, user).Equal(decimal.NewFromInt(5)), "pending=%s", f.pending(t, user))
 	rels := f.releaseJournals(t, user)
 	require.Len(t, rels, 3)
@@ -127,7 +132,9 @@ func TestPendingStore_ExpirePendingOlderThan_ReversedFreshDepositDoesNotHideAnOl
 	_, err := f.ls.ReverseJournal(ctx, fresh.UID, "deposit turned out invalid")
 	require.NoError(t, err)
 
-	assert.Equal(t, 1, f.sweep(t, f.ps, cutoff))
+	released4, err := postgres.ExpirePendingBeforeForTest(context.Background(), f.ps, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 1, released4)
 	assert.True(t, f.pending(t, user).IsZero(), "pending=%s", f.pending(t, user))
 }
 
@@ -208,7 +215,9 @@ func TestPendingStore_NamedConfirmAndCancel_AreCheckedAgainstTheirDeposit(t *tes
 	// of b is refused.
 	cutoff := f.mark(t)
 	f.add(t, user, 100, "r2d-fresh")
-	assert.Equal(t, 3, f.sweep(t, f.ps, cutoff), "a's 15, b's 60, and the other holder's untouched 10")
+	released5, err := postgres.ExpirePendingBeforeForTest(context.Background(), f.ps, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 3, released5, "a's 15, b's 60, and the other holder's untouched 10")
 	require.True(t, f.pending(t, user).Equal(decimal.NewFromInt(100)))
 	_, err = confirm(b.UID, 60, postgrestest.UniqueKey("r2d-late"))
 	require.ErrorIs(t, err, core.ErrInsufficientBalance, "b was expired; its late confirm must not take the fresh deposit's money")

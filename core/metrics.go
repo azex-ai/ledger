@@ -254,11 +254,14 @@ type Metrics interface {
 	// dimensions held pending money older than the sweep threshold, still
 	// hold pending money, and yet have nothing the timeout sweeper may
 	// release -- sampled on every PendingTimeoutSweeper.ExpirePendingOlderThan
-	// call, capped at 1000. This is the sweeper's known blind spot
-	// (review-deposit R-2, I-72): pending is fungible per dimension, so a
-	// deposit that never confirms, on a dimension that keeps receiving
-	// deposits confirmed within the threshold, is charged with their
-	// confirmations and never becomes releasable. A dimension whose old
+	// call, capped at 1000, counting only dimensions that also had a drain
+	// naming no deposit inside the threshold. That is the sweeper's
+	// remaining blind spot (review-deposit R-2, I-72): a confirm or cancel
+	// without PendingJournalUID is charged to the oldest deposit first, so a
+	// deposit that never confirms, on a dimension whose later deposits are
+	// confirmed without naming theirs, is charged with their confirmations
+	// and never becomes releasable. Callers that name the deposit on every
+	// confirm and cancel keep this at zero. A dimension whose old
 	// deposit merely confirmed after the cutoff also counts until that
 	// confirmation itself ages past the threshold, so alert on the gauge
 	// staying above zero for longer than the threshold, not on one reading.

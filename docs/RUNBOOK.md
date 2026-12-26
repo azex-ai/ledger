@@ -2707,24 +2707,33 @@ release only applies when the row still has the version the worker read.
 
 ## 23. Pending timeout sweeper: pending money it cannot release
 
+**How the sweeper decides** (I-72): it tracks pending per deposit. A
+`ConfirmPending` / `CancelPending` that names its deposit
+(`PendingJournalUID` = the uid of the journal `AddPending` returned) settles
+that deposit; one that names none is charged to the oldest pending deposits
+first. Every deposit older than the threshold with something left of it is
+released by its own `deposit_release_pending` journal, whose metadata
+`pending_journal_uid` names it. A deposit that never confirms is therefore
+released on time however often the holder deposits again -- **as long as
+the confirms and cancels name their deposit**.
+
 **Signal**: `ledger_pending_expiry_blocked` (gauge, `core.Metrics.PendingExpiryBlocked`)
 stays above zero for longer than the sweeper's threshold. It is sampled on
 every `ExpirePendingOlderThan` call and capped at 1000.
 
-**What it means** (I-72): the sweeper releases only pending money it can
-prove is older than the threshold. `ConfirmPending` / `CancelPending` name
-an amount, not a deposit, so it charges every confirm and cancel to the
-oldest pending credit. A deposit that never confirms, on a dimension whose
-holder keeps depositing at least as much within every threshold-long window
-and has those confirmed, is therefore never released: the new deposits'
-confirmations are charged to the old one, and the new deposits are
-protected. The money sits in `pending`, overstating the pending liability,
-and the user sees it as an in-flight deposit forever. Nothing is released in
-error; this is the side the sweeper reports instead of guarantees.
+**What it means**: a dimension held pending money at the cutoff, still holds
+some, the sweeper finds no old deposit with anything left -- and a confirm
+or cancel posted inside the threshold did **not** name its deposit. That
+unnamed drain was charged to the old deposit; if it really settled a newer
+one, the old deposit is stuck: it sits in `pending`, overstating the
+pending liability, and the user sees an in-flight deposit forever. Nothing
+is released in error; this is the side the sweeper reports instead of
+guarantees. If every caller names its deposit the gauge stays at zero.
 
 A single reading is not an incident: a dimension whose old deposit merely
-confirmed **after** the cutoff also matches until that confirmation is older
-than the threshold. Act on dimensions that stay listed across sweeps.
+confirmed (unnamed) **after** the cutoff also matches until that
+confirmation is older than the threshold. Act on dimensions that stay
+listed across sweeps.
 
 ### Confirm
 
@@ -2735,12 +2744,14 @@ ledger-cli pending blocked --older-than 24h
 #    LEAST(balance, held_at_cutoff) is the most that can be stuck.
 ```
 
-Then find **which** deposit it is -- the ledger cannot tell, pending is
-fungible. List the dimension's pending journals and match them against the
-deposits your system (the one calling `AddPending`) knows to have settled:
+Then find **which** deposit it is. List the dimension's pending journals,
+with the deposit each drain names (empty = unnamed), and match them against
+the deposits your system (the one calling `AddPending`) knows to have
+settled:
 
 ```sql
-SELECT j.uid, jt.code, j.created_at, je.entry_type, je.amount, j.idempotency_key
+SELECT j.uid, jt.code, j.created_at, je.entry_type, je.amount,
+       j.metadata->>'pending_journal_uid' AS names_deposit, j.idempotency_key
 FROM journal_entries je
 JOIN journals j       ON j.id = je.journal_id
 JOIN journal_types jt ON jt.id = j.journal_type_id
@@ -2750,32 +2761,55 @@ WHERE je.account_holder = <holder> AND cur.uid = '<currency_uid>'
 ORDER BY j.id;
 ```
 
-A `deposit_pending` whose idempotency key / metadata names a deposit your
-upstream reports as failed, dropped or never arrived is the stuck one.
+What the ledger itself attributes to each deposit (`open` = amount minus
+drains naming it; `remaining` = after unnamed drains are charged oldest
+first) -- run as `ledger_ro` or `ledger_app`:
+
+```sql
+SELECT journal_uid, created_at, is_deposit, amount, open_amount, remaining
+FROM ledger_pending_lots(<holder>,
+       (SELECT id FROM currencies WHERE uid = '<currency_uid>'),
+       (SELECT id FROM classifications WHERE code = 'pending'));
+```
+
+A `deposit_pending` with `open_amount > 0` whose idempotency key / metadata
+names a deposit your upstream reports as failed, dropped or never arrived is
+the stuck one.
 
 ### Resolution
 
-Release it by hand with `CancelPending` for that deposit's amount, with a
-reason that names it (the sweeper's own releases use the
+Release it by hand with `CancelPending`, **naming the deposit**, for what is
+open on it, with a reason that names it (the sweeper's own releases use the
 `pending:expire:` prefix, which is reserved -- use your own key):
 
 ```go
 _, err := svc.PendingBalanceWriter().CancelPending(ctx, core.CancelPendingInput{
-    AccountHolder:  <holder>,
-    CurrencyUID:    "<currency_uid>",
-    Amount:         decimal.RequireFromString("<amount>"),
-    Reason:         "stuck pending: deposit <ref> never arrived (verified <source>)",
-    IdempotencyKey: "ops:pending-cancel:<deposit ref>",
-    Source:         "operator",
+    AccountHolder:     <holder>,
+    CurrencyUID:       "<currency_uid>",
+    PendingJournalUID: "<the stuck deposit_pending journal uid>",
+    Amount:            decimal.RequireFromString("<open amount>"),
+    Reason:            "stuck pending: deposit <ref> never arrived (verified <source>)",
+    IdempotencyKey:    "ops:pending-cancel:<deposit ref>",
+    Source:            "operator",
 })
 ```
 
 The next sweep drops the dimension from the gauge. If the deposit actually
 settled and only the confirm was never sent, send the `ConfirmPending`
-instead -- same effect on the gauge, and the holder gets the money.
+(also naming it) instead -- same effect on the gauge, and the holder gets
+the money.
 
-The permanent fix (confirms and cancels that name the deposit journal they
-settle) is a planned API change, not available yet.
+To stop it recurring, make the integration that calls `ConfirmPending` /
+`CancelPending` pass `PendingJournalUID` (store the uid `AddPending`
+returns alongside your deposit record).
+
+### A late confirm is refused with `ErrInsufficientBalance`
+
+A `ConfirmPending` naming a deposit the sweeper already expired is refused
+even if the dimension holds other (fresher) pending money: that money is
+another deposit's. Treat it as "arrived after the timeout": book the late
+arrival as a new deposit (`AddPending` + `ConfirmPending`, naming the new
+journal), not by confirming the expired one.
 
 ### Migration 036 on a large deployment
 
@@ -2794,6 +2828,9 @@ CREATE INDEX CONCURRENTLY <p>_classification_account
 ALTER INDEX idx_entries_classification_account
     ATTACH PARTITION <p>_classification_account;
 ```
+
+Migration 037 only adds the `ledger_pending_lots` function: no lock on any
+table, nothing to pre-build.
 
 ---
 

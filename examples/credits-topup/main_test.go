@@ -333,24 +333,29 @@ func TestPurchase_PendingOrCancelledDepositCannotBuyCredits(t *testing.T) {
 	svc, _, usdc, credits := fixture(t)
 	ctx := t.Context()
 	require.NoError(t, presets.InstallPendingBundle(ctx, svc.Classifications(), svc.JournalTypes(), svc.Templates()))
-	_, err := svc.PendingBalanceWriter().AddPending(ctx, core.AddPendingInput{
+	// Keep the uid AddPending returns and name it on the confirm or cancel
+	// that settles the deposit: that is what lets the timeout sweeper
+	// release a deposit that never settles while newer ones do (I-72).
+	firstDeposit, err := svc.PendingBalanceWriter().AddPending(ctx, core.AddPendingInput{
 		AccountHolder: userID, CurrencyUID: usdc, Amount: decimal.NewFromInt(1), IdempotencyKey: "pending-event",
 	})
 	require.NoError(t, err)
 	require.ErrorIs(t, purchaseCredits(ctx, svc, usdc, credits, decimal.NewFromInt(1), "purchase"), core.ErrInsufficientBalance)
 	_, err = svc.PendingBalanceWriter().CancelPending(ctx, core.CancelPendingInput{
 		AccountHolder: userID, CurrencyUID: usdc, Amount: decimal.NewFromInt(1), IdempotencyKey: "cancel-event",
+		PendingJournalUID: firstDeposit.UID,
 	})
 	require.NoError(t, err)
 	require.ErrorIs(t, purchaseCredits(ctx, svc, usdc, credits, decimal.NewFromInt(1), "purchase"), core.ErrInsufficientBalance)
 	balance(t, svc, credits, "0", "0")
 
-	_, err = svc.PendingBalanceWriter().AddPending(ctx, core.AddPendingInput{
+	secondDeposit, err := svc.PendingBalanceWriter().AddPending(ctx, core.AddPendingInput{
 		AccountHolder: userID, CurrencyUID: usdc, Amount: decimal.NewFromInt(1), IdempotencyKey: "second-pending-event",
 	})
 	require.NoError(t, err)
 	_, err = svc.PendingBalanceWriter().ConfirmPending(ctx, core.ConfirmPendingInput{
 		AccountHolder: userID, CurrencyUID: usdc, Amount: decimal.NewFromInt(1), IdempotencyKey: "confirmed-event",
+		PendingJournalUID: secondDeposit.UID,
 	})
 	require.NoError(t, err)
 	require.NoError(t, purchaseCredits(ctx, svc, usdc, credits, decimal.NewFromInt(1), "purchase"))

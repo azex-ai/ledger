@@ -30,7 +30,18 @@ below note which artifact a change affects.
   deployment, RUNBOOK §23), measures its threshold on the database clock,
   retries a dimension that moved under it, and reports what it cannot
   release through the new `core.Metrics.PendingExpiryBlocked` gauge and
-  `ledger-cli pending blocked` (I-72's liveness limit).
+  `ledger-cli pending blocked`.
+  See [upgrade notes](docs/BREAKING.md).
+- `ConfirmPendingInput` / `CancelPendingInput` take an optional
+  `PendingJournalUID`: the uid of the `AddPending` journal the call settles.
+  It is recorded on the journal (`core.PendingJournalUIDKey`) and checked
+  against what is still open on that deposit. The timeout sweeper now tracks
+  pending per deposit (migration 037, `ledger_pending_lots`) and releases
+  each deposit older than the threshold by its own release journal, named to
+  it -- so a deposit that never confirms is released even while the holder
+  keeps depositing, provided confirms and cancels name their deposit (I-72;
+  review-deposit R-2). Calls without the field behave as before. The
+  blocked gauge now counts only dimensions hidden by such unnamed calls.
   See [upgrade notes](docs/BREAKING.md).
 
 - Go modules require 1.26.12. The workspace prefers 1.27.5. Rebuild host

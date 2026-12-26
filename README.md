@@ -880,8 +880,8 @@ still want the pending API.
 
 | Method | Interface | Description |
 |--------|-----------|-------------|
-| `svc.PendingBalanceWriter()` | `core.PendingBalanceWriter` | AddPending / ConfirmPending / CancelPending |
-| `svc.PendingTimeoutSweeper()` | `core.PendingTimeoutSweeper` | Expire stale pending deposits |
+| `svc.PendingBalanceWriter()` | `core.PendingBalanceWriter` | AddPending / ConfirmPending / CancelPending (pass the `AddPending` journal's uid as `PendingJournalUID` on the confirm / cancel) |
+| `svc.PendingTimeoutSweeper()` | `core.PendingTimeoutSweeper` | Expire each pending deposit older than a threshold (I-72) |
 
 ### Onchain (crypto deposit + sweep, optional)
 

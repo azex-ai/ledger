@@ -7279,7 +7279,7 @@ The query is `RecomputeCheckpointFromEntries` in
 `postgres.ReserverStore.sumAvailableFromEntriesWithQueries` so that
 "entries-only recompute" has one implementation.
 `postgres.PendingStore.ExpirePendingOlderThan` sizes its release from
-entries alone too (`GetPendingExpiryState`, I-72), re-reads it under the
+entries alone too (`ListPendingLots`, I-72), re-reads it under the
 balance lock, and still passes through the same E gate before posting.
 
 **Pinned by**:
@@ -8315,48 +8315,78 @@ refusal of invalid values.
   `identity_already_booked`, names the booking in the way, counts it, and
   keeps the sighting for the replay.
 
-## I-72: The pending timeout sweeper releases only pending money older than its threshold
+## I-72: The pending timeout sweeper releases each deposit older than its threshold, and nothing younger
 
-**Rule**: `postgres.PendingStore.ExpirePendingOlderThan(threshold)` releases,
-per `(holder, currency)` pending dimension, at most
+**Rule**: `postgres.PendingStore.ExpirePendingOlderThan(threshold)` tracks
+pending money per deposit. Each journal that credited a `(holder, currency)`
+pending dimension is a **lot**, aged by `journals.created_at` (the database
+clock; the threshold is measured on the same clock). What is left of a lot:
 
-    stale = pending balance − what journals created within `threshold` added to it
+    open(lot)      = amount − Σ drains that name it            (never below 0)
+    remaining(lot) = open(lot) − the unnamed drains, charged to lots oldest first
 
-and posts nothing when that is not positive. Pending balances are fungible
-per dimension: `ConfirmPending` and `CancelPending` name an amount, not a
-deposit. So the sweeper attributes every drain to the oldest pending credit
-first, and a credit younger than the threshold is protected in full. Every
-figure is summed from `journal_entries` (I-64), not from
-`balance_checkpoints`; the threshold is measured on the database clock, the
-clock `journals.created_at` is stamped with.
+A drain **names** a lot when it is a `ConfirmPending` / `CancelPending` that
+carried `PendingJournalUID` (recorded in the journal's metadata under
+`core.PendingJournalUIDKey`, `pending_journal_uid`), a reversal of the lot
+(`reversal_of`), or an earlier release by the sweeper itself. Anything a name
+claims beyond its lot's amount joins the unnamed drains. Every lot created
+before the cutoff with `remaining > 0` is released for exactly `remaining`,
+one `deposit_release_pending` journal per lot, named to it; nothing created
+at or after the cutoff is released. The lots and both figures come from one
+SQL function, `ledger_pending_lots` (migration 037), summed from
+`journal_entries` (I-64), never from `balance_checkpoints`.
 
-**Liveness limit -- the sweeper can miss money it should release, and not
-just late.** If a drain was really meant for a newer deposit, the older
-deposit becomes releasable only after a whole threshold-long window in which
-the dimension receives no new pending credit. A deposit that never confirms,
-on a dimension whose holder keeps depositing at least as much as it within
-every threshold-long window and has those deposits confirmed, is **never**
-released: their confirmations are charged to it while they themselves stay
-protected. The guarantee is one-sided -- never release money younger than
-the threshold -- and the other side is reported, not guaranteed: every sweep
-samples `core.Metrics.PendingExpiryBlocked` (dimensions that held pending
-money at the cutoff, still hold pending money, and have nothing stale), and
-`postgres.PendingStore.ListPendingExpiryBlocked` / `ledger-cli pending
-blocked` name them with `LEAST(balance, held_at_cutoff)` as the bound on what
-is stuck. Releasing such money is an operator's `CancelPending` (RUNBOOK,
-"Pending timeout sweeper"). Removing the limit needs confirms and cancels
-that name the deposit journal they settle; they do not today.
+Two guarantees follow, and both are tested:
 
-Each release is keyed by the dimension state it drained,
-`pending:expire:holder=<h>:currency=<uid>:through_entry=<newest entry id>`.
-Before posting, that state is re-read under the dimension's balance lock as a
-compare-and-set. If anything was posted in between, nothing is posted on that
-attempt; the dimension is re-read and retried a bounded number of times, then
-left for the next sweep. Two concurrent sweeps therefore
-post one release between them, and a dimension that was swept once is swept
-again when more of its money goes stale. The candidate query lists only
-dimensions with a positive stale amount, so "call until 0 is returned" ends,
-and drained dimensions cannot fill the 1 000-row page.
+- **Never fresh money.** Unnamed drains are charged to older lots first and
+  named drains to their own, so a lot younger than the cutoff keeps
+  everything except what names it and what the unnamed drains could not
+  place on anything older. Σ remaining equals the dimension's balance, so a
+  release never exceeds it. With no named drain at all this is exactly the
+  previous rule, `balance − what journals created within threshold added` --
+  every drain posted before 037 is unnamed, so history reads unchanged.
+- **Every timed-out deposit, as long as drains name their deposit.** A deposit
+  that never confirms is released once it is older than the threshold,
+  however many later deposits the holder makes, provided those are confirmed
+  or cancelled by name. (Before 037 the confirmations of an active
+  depositor's later deposits were charged to the stuck one, which was
+  therefore never released: review-deposit R-2.)
+
+ConfirmPending / CancelPending that name a deposit are checked against it
+under the balance lock, after the idempotency recheck: the named journal must
+be a `deposit_pending` journal of the same holder and currency
+(`core.ErrInvalidInput`), and its `open` amount must cover the call
+(`core.ErrInsufficientBalance`) -- on top of the dimension-wide gate (I-64).
+So a deposit the sweeper expired cannot be confirmed late by name with a
+fresher deposit's money. The key is reserved: `Metadata` may not carry it
+(`core.ErrInvalidInput`). Idempotency covers the name, since the journal's
+metadata is part of the idempotent payload: the same key with another (or no)
+`PendingJournalUID` is `core.ErrConflict`.
+
+**What drains that name no deposit still cost.** They are the ledger's guess.
+A deposit that never confirms, on a dimension whose later deposits are
+confirmed without naming theirs, is charged with their confirmations and not
+released. Only an unnamed drain posted inside the threshold can have
+belonged to a deposit younger than the cutoff, so the sweeper samples
+`core.Metrics.PendingExpiryBlocked` on every call: dimensions that held
+pending money at the cutoff, still hold some, have no releasable lot, and had
+an unnamed drain inside the window. `postgres.PendingStore.ListPendingExpiryBlocked`
+/ `ledger-cli pending blocked` name them with `LEAST(balance, held_at_cutoff)`
+as the bound on what is stuck (RUNBOOK, "Pending timeout sweeper").
+
+Each release is keyed by the lot and the dimension state it drained,
+`pending:expire:holder=<h>:currency=<uid>:lot=<deposit uid>:through_entry=<newest entry id>`.
+Before posting, the state is re-read under the dimension's balance lock as a
+compare-and-set (same lot, same newest entry, same remaining). If anything
+was posted in between, nothing is posted on that attempt; the dimension is
+re-read and retried a bounded number of times, then left for the next sweep.
+Lock order is the library's: idempotency key, then the sorted balance locks,
+then reads only -- the sweeper and the named-deposit check take no row lock.
+Two concurrent sweeps therefore post each release once between them, and a
+dimension that was swept once is swept again when another of its deposits
+times out. The candidate query lists only dimensions with a releasable lot,
+so "call until 0 is returned" ends, and drained dimensions cannot fill the
+1 000-row page.
 
 **Why**: F7 of the 2026-12-21 race audit
 (`lab/runs/26-12-21-ledger-race-audit/db-concurrency/report.md`). The sweeper
@@ -8367,20 +8397,28 @@ the sweeper release the new deposit's money in the old one's name. The
 expiry key was `pending:expire:journal=<oldest id>`, which never changes for
 a dimension. Every later sweep of that dimension replayed the first release,
 or conflicted with it when the amount differed, so a deposit that really
-timed out later stayed pending for good.
+timed out later stayed pending for good. The fungible fix for that (review
+round 1) then had the liveness hole R-2 of
+`lab/runs/26-12-21-ledger-race-audit/review-deposit/report.md` describes;
+migration 037 and the named drains close it
+(`lab/runs/26-12-22-ledger-followups/pending-root/report.md`).
 
-**Enforced by**: `postgres.PendingStore.ExpirePendingOlderThan`, through
-the generated `sqlcgen.Queries.ListPendingExpiryCandidates`,
-`sqlcgen.Queries.GetPendingExpiryState` and
-`sqlcgen.Queries.PendingExpiryCutoff` (`postgres/sql/queries/pending.sql`);
-the liveness limit is reported through `sqlcgen.Queries.ListPendingExpiryBlocked`
-and `core.Metrics.PendingExpiryBlocked`. The candidate query reads balances
-through migration 036's `idx_entries_classification_account` and the
-freshness term from recent journals only, so a sweep does not scan the whole
-ledger.
-Its per-dimension step, `expireDimension`, passes the compare-and-set to
-`checkPendingBalanceAndPost` as the `underLock` hook. The hook runs after the balance locks and before the
-idempotency recheck and the E gate.
+**Enforced by**: `postgres.PendingStore.ExpirePendingOlderThan` (its body is
+`expirePendingBefore`, which tests drive with a cutoff read from the database
+clock through `postgres.ExpirePendingBeforeForTest`), through the generated
+`sqlcgen.Queries.ListPendingExpiryCandidates`, `sqlcgen.Queries.ListPendingLots`
+and `sqlcgen.Queries.PendingExpiryCutoff` (`postgres/sql/queries/pending.sql`)
+over the `ledger_pending_lots` function (migration 037); the named-deposit
+check is `postgres.PendingStore.ConfirmPending` / `postgres.PendingStore.CancelPending`
+through `namedDepositGate`; what unnamed drains still hide is reported through
+`sqlcgen.Queries.ListPendingExpiryBlocked` and `core.Metrics.PendingExpiryBlocked`.
+The candidate query reads balances through migration 036's
+`idx_entries_classification_account`, and the lots per dimension through
+`idx_entries_account_id`, so a sweep does not scan the whole ledger.
+The per-lot step, `expireOldestLot`, passes the compare-and-set to
+`checkPendingBalanceAndPost` as the `underLock` hook, which runs after the
+balance locks and before the idempotency recheck and the E gate; the
+named-deposit check is its `namedGate` hook, which runs after the recheck.
 
 **Pinned by**:
 - `postgres.TestPendingStore_ExpirePendingOlderThan_SparesFreshDepositWhenOlderOneSettled`
@@ -8394,13 +8432,36 @@ idempotency recheck and the E gate.
 - `postgres.TestPendingStore_ExpirePendingOlderThan_ConcurrentSweepsCancelOnce`
   -- 8 concurrent sweeps produce exactly one release journal, one reported
   expiry and no error.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_FrequentDepositorOldStuckDepositReleased`
+  -- R-2's root fix: a stuck 100, then three deposits of 50 each confirmed by
+  name (one inside the window) and a fresh 30 in flight. The sweep releases
+  exactly the stuck 100, named to its deposit, once; the fresh 30 stays;
+  nothing is reported blocked. Fails on the fungible rule (it released 50).
+- `postgres.TestPendingStore_ExpirePendingOlderThan_ReleasesEachTimedOutDepositOfADimension`
+  -- three timed-out deposits on one dimension, one partly confirmed by name:
+  three releases, oldest first, each named to its deposit and for what is
+  left of it.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_ReversedFreshDepositDoesNotHideAnOldOne`
+  -- reversing a fresh deposit drains that deposit, not the old stuck one.
+- `postgres.TestPendingStore_NamedConfirmAndCancel_AreCheckedAgainstTheirDeposit`
+  -- the named-deposit check: bounded by the deposit, not the dimension;
+  foreign, non-deposit and malformed uids refused; the reserved metadata key
+  refused; idempotent replay with the same name, `ErrConflict` with another;
+  a late named confirm of a deposit the sweeper expired is refused while a
+  fresh deposit keeps the balance up.
+- `postgres.TestPendingStore_ExpirePendingOlderThan_NeverReleasesFreshMoney_Property`
+  -- 24 seeded random histories of named and unnamed confirms and cancels
+  around the cutoff: what is truly left of the fresh deposits is never
+  released, and when every drain names its deposit exactly every old
+  remainder is. Ordering the unnamed charge newest-first instead makes the
+  first property fail.
 - `postgres.TestPendingStore_ExpirePendingOlderThan_ActiveDepositorBlocksAnOldPending`
-  -- the liveness limit, pinned as a limit: an old deposit that never
-  confirms plus a fresh, confirmed one of the same size. Nothing is released,
-  the dimension is counted by the gauge and listed with its bound, an
-  ordinary active depositor is not, and the operator's `CancelPending`
-  clears it.
+  -- what unnamed drains still cost, pinned as a limit: an old deposit that
+  never confirms plus a fresh deposit of the same size confirmed WITHOUT
+  naming it. Nothing is released, the dimension is counted by the gauge and
+  listed with its bound, an ordinary active depositor is not, and the
+  operator's `CancelPending` clears it.
 - `postgres.TestPendingStore_ExpirePendingOlderThan_RacesConfirmAndFreshDeposit`
   -- three sweeps racing a confirm of the stale deposit and a fresh deposit
-  on 12 dimensions: the stale amount leaves exactly once, the fresh one
-  never; both commit orders occur.
+  on 12 dimensions, with the confirm unnamed and named: the stale amount
+  leaves exactly once, the fresh one never; both commit orders occur.

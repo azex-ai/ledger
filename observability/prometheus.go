@@ -367,7 +367,7 @@ func NewPrometheusMetrics() *PrometheusMetrics {
 		pendingExpiryBlocked: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: ns,
 			Name:      "pending_expiry_blocked",
-			Help:      "Pending dimensions holding money older than the sweep threshold that the timeout sweeper cannot release (capped at 1000; see docs/RUNBOOK.md \"Pending timeout sweeper\").",
+			Help:      "Pending dimensions holding money older than the sweep threshold that the timeout sweeper cannot release because a confirm or cancel inside the threshold did not name its deposit (capped at 1000; see docs/RUNBOOK.md \"Pending timeout sweeper\").",
 		}),
 
 		attestationBatchResult: prometheus.NewCounterVec(prometheus.CounterOpts{

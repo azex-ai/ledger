@@ -667,8 +667,9 @@ func cmdReorgs(ctx context.Context, pool *pgxpool.Pool, args []string) error {
 
 // cmdPending is the operator surface for the pending timeout sweeper's blind
 // spot (review-deposit R-2, I-72): dimensions holding pending money older
-// than the threshold that the sweeper will not release, because pending is
-// fungible and newer deposits' confirmations are charged to the old one.
+// than the threshold that the sweeper will not release, because confirms or
+// cancels that did not name their deposit (no PendingJournalUID) were
+// charged to the old one.
 // core.Metrics.PendingExpiryBlocked counts them; this names them. Read-only:
 // the release itself is a CancelPending an operator decides on (RUNBOOK
 // "Pending timeout sweeper").
