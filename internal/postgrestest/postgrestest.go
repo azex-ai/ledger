@@ -87,16 +87,38 @@ func baseConnection(t testing.TB) string {
 			return
 		}
 		// Held on the same never-closed connection, so it is released exactly
-		// when this process exits: while it is held, this process's template
-		// is not an orphan (pgtestenv.ReclaimOrphanTemplates).
-		lockCtx, lockCancel := context.WithTimeout(ctx, 10*time.Second)
+		// when this process exits: while it is held, this process's databases
+		// and roles are not orphans (pgtestenv.ReclaimOrphans).
+		lockCtx, lockCancel := context.WithTimeout(ctx, 30*time.Second)
 		defer lockCancel()
 		runLock.err = pgtestenv.HoldProcessLock(lockCtx, runLock.conn, os.Getpid())
+		if runLock.err != nil {
+			return
+		}
+		// Before this process creates anything: what exited test processes
+		// left -- above all per-test databases whose cleanup could not drop
+		// them on a loaded server (registerDatabaseDrop) -- goes here, by the
+		// next process to start, instead of waiting for a cleanup that needs
+		// a quiet server. Best effort: a failure is logged, never fatal; the
+		// next process retries it.
+		reclaimCtx, reclaimCancel := context.WithTimeout(context.Background(), reclaimTimeout)
+		defer reclaimCancel()
+		runLock.reclaimed, runLock.reclaimErr = pgtestenv.ReclaimOrphans(reclaimCtx, base, os.Getpid())
 	})
 	require.NoErrorf(t, runLock.err,
 		"cannot reach the test PostgreSQL server (or take its test-run lock), so this integration test cannot run. "+
 			"This is a failure, not a skip: start the shared local instance (docs/TESTING.md), point DATABASE_URL at a "+
 			"test server, or run `make test-short` to skip every integration test explicitly")
+	runLock.logOnce.Do(func() {
+		if len(runLock.reclaimed) > 0 {
+			t.Logf("postgrestest: dropped %d database(s)/role(s) left by exited test processes: %v",
+				len(runLock.reclaimed), runLock.reclaimed)
+		}
+		if runLock.reclaimErr != nil {
+			t.Logf("postgrestest: could not reclaim everything exited test processes left (the next test process "+
+				"or `make test-clean-db` retries): %v", runLock.reclaimErr)
+		}
+	})
 	return base
 }
 
@@ -107,7 +129,32 @@ var runLock struct {
 	once sync.Once
 	conn *pgx.Conn
 	err  error
+
+	reclaimed  []string
+	reclaimErr error
+	logOnce    sync.Once
 }
+
+// Timeouts of the fixture's own statements on the shared server. They are
+// sized for a loaded server -- several test processes of this and other
+// projects creating and dropping databases at once, where one CREATE or DROP
+// DATABASE has been measured waiting well past ten seconds -- not for an idle
+// one: hitting one fails a test (creation) or leaves a database behind
+// (cleanup) for a reason that is not a finding. Variables only so this
+// package's tests can shorten them.
+var (
+	// createTimeout bounds creating one test database: connect, CREATE
+	// DATABASE (a template copy), and the database-level grants. Exceeding
+	// it fails the test -- it has no database to run on.
+	createTimeout = 2 * time.Minute
+	// dropAttempts and dropAttemptTimeout bound dropping one test database
+	// in its t.Cleanup; dropBackoff is the pause before the next attempt.
+	dropAttempts       = 3
+	dropAttemptTimeout = 30 * time.Second
+	dropBackoff        = time.Second
+	// reclaimTimeout bounds pgtestenv.ReclaimOrphans at process start.
+	reclaimTimeout = time.Minute
+)
 
 func isolatedConnection(t testing.TB) string {
 	t.Helper()
@@ -136,7 +183,7 @@ func createNamedDatabase(t testing.TB, base, name string) string {
 // template is non-empty -- and drops it when t finishes.
 func createDatabaseFrom(t testing.TB, base, name, template string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), createTimeout)
 	defer cancel()
 	admin, err := pgxpool.New(ctx, base)
 	require.NoError(t, err)
@@ -153,19 +200,7 @@ func createDatabaseFrom(t testing.TB, base, name, template string) string {
 	require.NoError(t, err)
 
 	connStr := databaseURL(t, base, name)
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		admin, err := pgxpool.New(cleanupCtx, base)
-		if err != nil {
-			t.Errorf("connect for database cleanup: %v", err)
-			return
-		}
-		defer admin.Close()
-		if _, err := admin.Exec(cleanupCtx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop test database %s: %v", name, err)
-		}
-	})
+	registerDatabaseDrop(t, base, name)
 	if template != "" {
 		require.NoError(t, applyDatabaseLevelMigrationState(ctx, admin, name))
 	}
@@ -180,14 +215,63 @@ func databaseURL(t testing.TB, base, name string) string {
 	return u.String()
 }
 
+// registerDatabaseDrop drops database name when t finishes, retrying a
+// bounded number of times. Failing to drop it does NOT fail t: by then the
+// test has run and its assertions have decided its result, and a DROP
+// DATABASE that times out on a loaded shared server says nothing about the
+// code under test. It is logged instead (t.Logf, the database's name and the
+// error) and left to pgtestenv.ReclaimOrphans, which the next test process
+// to start runs, and to pgtestclean (`make test` / `make test-clean-db`):
+// both drop a ledger_test_<pid>_<n> database only once process <pid> has
+// exited, so neither can take a database from a test still using it, and
+// pgtestclean's closing line counts whatever is still there.
+func registerDatabaseDrop(t testing.TB, base, name string) {
+	t.Cleanup(func() {
+		if err := dropDatabase(base, name); err != nil {
+			t.Logf("postgrestest: test database %s was not dropped and is left for the orphan reclaim of the next "+
+				"test process or `make test-clean-db` (this does not fail the test): %v", name, err)
+		}
+	})
+}
+
+// dropDatabase drops name (WITH (FORCE): any session still connected to it is
+// terminated) in up to dropAttempts attempts of dropAttemptTimeout each, and
+// returns the last attempt's error.
+func dropDatabase(base, name string) error {
+	var err error
+	for attempt := 1; attempt <= dropAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(dropBackoff)
+		}
+		if err = dropDatabaseOnce(base, name); err == nil {
+			return nil
+		}
+		err = fmt.Errorf("attempt %d of %d: %w", attempt, dropAttempts, err)
+	}
+	return err
+}
+
+func dropDatabaseOnce(base, name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), dropAttemptTimeout)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, base)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
+		return fmt.Errorf("drop: %w", err)
+	}
+	return nil
+}
+
 // migrated is this process's migrated template database, created by the
 // first SetupDB and reused by every later one. It lives as long as the
 // process: no single test owns it, so no t.Cleanup can drop it. Its name,
 // ledger_test_<pid>_0, is in the cleanup's namespace (n = 0 is never issued
 // by nextDatabaseName), so `make test` / `make test-clean-db` removes it
-// once no ledger test process is running, and the next test process to
-// create its own template drops it once this process has exited
-// (pgtestenv.ReclaimOrphanTemplates).
+// once this process has exited, and so does the next test process to start
+// (pgtestenv.ReclaimOrphans).
 var migrated struct {
 	once sync.Once
 	name string
@@ -210,11 +294,8 @@ func createMigratedTemplate(base string) (string, error) {
 	pid := os.Getpid()
 	name := pgtestenv.TemplateDatabaseName(pid)
 	// Templates of exited processes (a direct `go test` leaves one per package
-	// binary) are reclaimed here, by the next process to start, since the
-	// run-lock-gated cleanup rarely gets a quiet server.
-	if err := pgtestenv.ReclaimOrphanTemplates(ctx, base, pid); err != nil {
-		return "", fmt.Errorf("postgrestest: template: %w", err)
-	}
+	// binary) were reclaimed by baseConnection, which every caller has been
+	// through, since the run-lock-gated cleanup rarely gets a quiet server.
 	admin, err := pgxpool.New(ctx, base)
 	if err != nil {
 		return "", fmt.Errorf("postgrestest: template: connect: %w", err)

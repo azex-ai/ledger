@@ -2,7 +2,6 @@ package postgrestest
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -51,40 +50,79 @@ func TestTemplateCopyMatchesTheTemplate(t *testing.T) {
 	require.Equal(t, templateComment, copyComment, "COMMENT ON DATABASE of a SetupDB copy differs from the migrated template's")
 }
 
-// TestReclaimOrphanTemplates pins the orphan-template rule: a template whose
-// process lock nobody holds is dropped, one whose lock is held (a live
-// process) is kept. The fake pids are far above any real pid on the machine.
-func TestReclaimOrphanTemplates(t *testing.T) {
+// TestReclaimOrphans pins the orphan rule: every database and private role
+// of a pid whose process lock nobody holds is dropped; those of a pid whose
+// lock is held (a live process) are kept; the caller's own pid is reclaimed
+// without a lock check (it holds its own lock and has created nothing yet);
+// and a name outside the suite's patterns is never touched. The fake pids are
+// far above any real pid on the machine.
+func TestReclaimOrphans(t *testing.T) {
 	base := baseConnection(t)
 	ctx := context.Background()
-	const orphanPID, livePID = 2147480001, 2147480002
-	orphan, live := pgtestenv.TemplateDatabaseName(orphanPID), pgtestenv.TemplateDatabaseName(livePID)
+	const orphanPID, livePID, ownPID = 2147480001, 2147480002, 2147480003
 
 	maint, err := pgtestenv.MaintenanceURL(base)
 	require.NoError(t, err)
 	admin, err := pgx.Connect(ctx, maint)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	for _, db := range []string{orphan, live} {
-		_, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{db}.Sanitize())
+
+	dbsOf := func(pid int) []string {
+		return []string{pgtestenv.TemplateDatabaseName(pid), pgtestenv.DatabaseName(pid, 7)}
+	}
+	roleOf := func(pid int) string { return pgtestenv.DatabaseName(pid, 7) + "_owner" }
+	// Matches no pattern: a role a ledger_test_<pid>_<n> prefix does not make
+	// the suite's.
+	stranger := pgtestenv.DatabaseName(orphanPID, 7) + "_admin"
+
+	for _, pid := range []int{orphanPID, livePID, ownPID} {
+		for _, db := range dbsOf(pid) {
+			_, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{db}.Sanitize())
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+pgx.Identifier{db}.Sanitize()+" WITH (FORCE)")
+			})
+		}
+	}
+	for _, role := range []string{roleOf(orphanPID), roleOf(livePID), roleOf(ownPID), stranger} {
+		_, err := admin.Exec(ctx, "CREATE ROLE "+pgx.Identifier{role}.Sanitize())
 		require.NoError(t, err)
 		t.Cleanup(func() {
-			_, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+pgx.Identifier{db}.Sanitize()+" WITH (FORCE)")
+			_, _ = admin.Exec(context.Background(), "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize())
 		})
 	}
 
-	holder, err := pgx.Connect(ctx, maint)
+	for _, pid := range []int{livePID, ownPID} {
+		holder, err := pgx.Connect(ctx, maint)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = holder.Close(context.Background()) })
+		require.NoError(t, pgtestenv.HoldProcessLock(ctx, holder, pid))
+	}
+
+	dropped, err := pgtestenv.ReclaimOrphans(ctx, base, ownPID)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = holder.Close(context.Background()) })
-	require.NoError(t, pgtestenv.HoldProcessLock(ctx, holder, livePID))
 
-	require.NoError(t, pgtestenv.ReclaimOrphanTemplates(ctx, base, os.Getpid()))
-
-	exists := func(db string) bool {
+	dbExists := func(db string) bool {
 		var ok bool
 		require.NoError(t, admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", db).Scan(&ok))
 		return ok
 	}
-	require.False(t, exists(orphan), "template of an exited process (process lock free) must be reclaimed")
-	require.True(t, exists(live), "template of a live process (process lock held) must be kept")
+	roleExists := func(role string) bool {
+		var ok bool
+		require.NoError(t, admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", role).Scan(&ok))
+		return ok
+	}
+	for _, pid := range []int{orphanPID, ownPID} {
+		for _, db := range dbsOf(pid) {
+			require.False(t, dbExists(db), "%s: a database of an exited process (or this process's leftover) must be reclaimed", db)
+			require.Contains(t, dropped, db)
+		}
+		require.False(t, roleExists(roleOf(pid)), "%s: and so must its private role", roleOf(pid))
+		require.Contains(t, dropped, roleOf(pid))
+	}
+	for _, db := range dbsOf(livePID) {
+		require.True(t, dbExists(db), "%s: a database of a live process (process lock held) must be kept", db)
+	}
+	require.True(t, roleExists(roleOf(livePID)), "a private role of a live process must be kept")
+	require.True(t, roleExists(stranger), "a name outside the suite's patterns must never be touched")
 }

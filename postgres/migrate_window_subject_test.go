@@ -59,7 +59,7 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 	runner, runnerURL := newMigrationRunner(t, admin, raw, "ledger_guard")
 	applyBaselineAsRunner(t, admin, runner, runnerURL)
 
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	// The application pool, online on the migration credential. One connection
 	// is the whole scenario: the deployment shape every `examples/*/main.go`
@@ -75,7 +75,7 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 	assert.Contains(t, err.Error(), "MIGRATE_DATABASE_URL",
 		"and being told what to do about it: a refusal without a remedy is a deploy nobody can unblock")
 
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner),
 		"a refused run must not have arranged anything first")
 
 	var version int
@@ -87,7 +87,7 @@ func TestMigrate_RefusesWhileAnotherSessionHoldsTheMigrationCredential(t *testin
 	require.NoError(t, app.Close(ctx))
 	waitForNoSessionsAs(t, admin, runner)
 	require.NoError(t, postgres.Migrate(runnerURL))
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin))
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner))
 }
 
 func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing.T) {
@@ -104,7 +104,7 @@ func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing
 	runner, runnerURL := newMigrationRunner(t, admin, raw, "ledger_window")
 	applyBaselineAsRunner(t, admin, runner, runnerURL)
 
-	membersBefore := ledgerOwnerMembership(t, admin)
+	membersBefore := ledgerOwnerMembership(t, admin, runner)
 
 	// The parking brake: migration 003 puts a mutation guard on `currencies`,
 	// and CREATE TRIGGER takes SHARE ROW EXCLUSIVE on its table -- which the
@@ -240,7 +240,7 @@ func TestMigrate_WindowIsNotVisibleToOtherSessionsOfTheSameCredential(t *testing
 
 	// And the role graph is exactly where it started: whatever Migrate needed
 	// in order to act as ledger_owner, it did not leave any of it behind.
-	assert.Equal(t, membersBefore, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, membersBefore, ledgerOwnerMembership(t, admin, runner),
 		"Migrate must leave pg_auth_members exactly as it found it")
 }
 
@@ -290,12 +290,32 @@ func waitForNoSessionsAs(t *testing.T, admin *pgxpool.Pool, role string) {
 	}, 15*time.Second, 25*time.Millisecond, "a leftover session on %s would make the guard fire for the wrong reason", role)
 }
 
-// ledgerOwnerMembership snapshots every membership row in ledger_owner --
-// member, grantor and all three options -- so a test can assert a Migrate run
-// left the cluster-wide role graph untouched rather than merely "not
-// inheriting", which a residual SET or ADMIN grant would also satisfy.
-func ledgerOwnerMembership(t *testing.T, admin *pgxpool.Pool) []string {
+// ledgerOwnerMembership snapshots the role-membership rows one migration
+// credential is able to change: every pg_auth_members row -- in any role, not
+// only ledger_owner -- whose member or grantor is the credential itself or
+// one of the three ledger roles it holds ADMIN / SET on. Member, grantor and
+// all three options are in each row, so a test can assert a Migrate run left
+// the role graph untouched rather than merely "not inheriting", which a
+// residual SET or ADMIN grant would also satisfy.
+//
+// Scoped by subject, not by role: pg_auth_members is cluster-wide, and every
+// other test process on the shared server -- this suite's own runners, and
+// other projects that install the ledger into their own databases and grant
+// their migration roles ledger_owner -- adds and drops rows in ledger_owner
+// while the test runs. A whole-role snapshot compared those strangers' rows
+// too and failed on them. Nothing is lost by the scope: a non-superuser
+// records itself (or the role whose privileges it is using) as grantor of
+// every grant it makes, and can revoke only grants whose grantor it has the
+// privileges of ("permission denied to revoke privileges granted by role
+// ..."), so every row the credential could add or remove has the credential,
+// or a role it can act as, on one side. Those roles are exactly the subjects
+// here: it holds SET on the three ledger roles (newMigrationRunner) and the
+// rows recording that are themselves in the snapshot, so a run that widened
+// them (INHERIT, a new self-grant) shows up as a changed or extra row.
+// TestLedgerOwnerMembership_IgnoresStrangersButSeesTheRunner pins both halves.
+func ledgerOwnerMembership(t *testing.T, admin *pgxpool.Pool, runner string) []string {
 	t.Helper()
+	subjects := []string{runner, "ledger_owner", "ledger_app", "ledger_ro"}
 	rows, err := admin.Query(context.Background(), `
 		SELECT format('%s <- %s admin=%s inherit=%s set=%s by %s',
 		              r.rolname, m.rolname, am.admin_option, am.inherit_option, am.set_option, g.rolname)
@@ -303,9 +323,9 @@ func ledgerOwnerMembership(t *testing.T, admin *pgxpool.Pool) []string {
 		JOIN pg_roles r ON r.oid = am.roleid
 		JOIN pg_roles m ON m.oid = am.member
 		JOIN pg_roles g ON g.oid = am.grantor
-		WHERE r.rolname = 'ledger_owner'
+		WHERE m.rolname = ANY($1) OR g.rolname = ANY($1)
 		ORDER BY 1
-	`)
+	`, subjects)
 	require.NoError(t, err)
 	defer rows.Close()
 

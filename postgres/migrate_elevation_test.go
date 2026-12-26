@@ -35,7 +35,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/azex-ai/ledger/internal/pgtestenv"
 	"github.com/azex-ai/ledger/internal/postgrestest"
 	"github.com/azex-ai/ledger/postgres"
 )
@@ -57,7 +56,7 @@ func TestMigrate_LeavesTheRoleGraphUntouchedWhenTheRunFails(t *testing.T) {
 	// itself a membership -- the one with something to leave behind.
 	stripLedgerOwnerSetOption(t, admin, runner)
 
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	// The injected failure, chosen because it aborts inside the run rather
 	// than before it: golang-migrate refuses to touch a database another run
@@ -69,7 +68,7 @@ func TestMigrate_LeavesTheRoleGraphUntouchedWhenTheRunFails(t *testing.T) {
 	err = postgres.Migrate(runnerURL)
 	require.Error(t, err, "sanity: this run has to fail, or the release below is trivially satisfied")
 
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin),
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner),
 		"a failed run must not leave the credential holding anything: pg_auth_members has to be exactly where it started")
 
 	var inherits bool
@@ -98,7 +97,7 @@ func TestPrepareLedgerOwnerIdentity_GrantsTheNarrowestMembershipThatWorks(t *tes
 	defer unlock()
 
 	stripLedgerOwnerSetOption(t, admin, runner)
-	before := ledgerOwnerMembership(t, admin)
+	before := ledgerOwnerMembership(t, admin, runner)
 
 	setRole, granted, err := postgres.PrepareLedgerOwnerIdentityForTest(runnerURL)
 	require.NoError(t, err)
@@ -125,7 +124,7 @@ func TestPrepareLedgerOwnerIdentity_GrantsTheNarrowestMembershipThatWorks(t *tes
 	assert.False(t, inherits, "so an ordinary statement from any other session on this credential still fails the ownership check")
 
 	require.NoError(t, postgres.RevokeLedgerOwnerForTest(runnerURL, granted))
-	assert.Equal(t, before, ledgerOwnerMembership(t, admin), "and the round trip puts the role graph back")
+	assert.Equal(t, before, ledgerOwnerMembership(t, admin, runner), "and the round trip puts the role graph back")
 }
 
 func TestRevokeLedgerOwner_FailureIsReportedNotSwallowed(t *testing.T) {
@@ -175,24 +174,9 @@ func TestRevokeLedgerOwner_FailureIsReportedNotSwallowed(t *testing.T) {
 // postgres:17.10). Skipping that strip leaves the credential already able to
 // switch roles, which is a real deployment shape too -- but not the one every
 // first install takes.
-// holdRoleGraphTestLock serializes, across every test process on the server,
-// the tests that create throwaway migration-credential roles and assert on
-// the cluster-wide ledger_owner membership graph
-// (pgtestenv.RoleGraphTestLockKey). Call it before creating the role: the
-// release is registered first, so it runs after the role's own cleanup.
-func holdRoleGraphTestLock(t *testing.T) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	release, err := pgtestenv.HoldRoleGraphTestLock(ctx, pgtestenv.BaseURL())
-	require.NoError(t, err)
-	t.Cleanup(release)
-}
-
 func newMigrationRunner(t *testing.T, admin *pgxpool.Pool, raw, prefix string) (name, runnerURL string) {
 	t.Helper()
 	ctx := context.Background()
-	holdRoleGraphTestLock(t)
 
 	var dbName string
 	require.NoError(t, admin.QueryRow(ctx, "SELECT current_database()").Scan(&dbName))

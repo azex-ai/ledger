@@ -20,7 +20,15 @@ a full suite into a successful skip.
 - **Databases.** Every test creates its own database
   `ledger_test_<pid>_<n>` and drops it in `t.Cleanup`. The pid keeps names
   unique across the package binaries of one `go test ./...` and across
-  concurrent runs from different worktrees on the same server.
+  concurrent runs from different worktrees on the same server. Creating it
+  may take up to two minutes on a loaded server before the test fails (it has
+  nothing to run on). Dropping it is best effort: `DROP DATABASE ... WITH
+  (FORCE)` waits for a checkpoint (about 0.3-0.6 s on an idle server) and, on
+  a shared one, has been measured waiting minutes in `ProcSignalBarrier`, so
+  the cleanup tries three times, 30 s each, and if the database is still
+  there it says so with `t.Logf` (the name and the error) and leaves it -- it
+  never fails a test whose assertions have already passed. What it leaves is
+  reclaimed as described under "Run lock and cleanup".
 - **Migrated template.** Migrations run once per test process, not per
   test: the first `postgrestest.SetupDB` migrates `ledger_test_<pid>_0` with
   `postgres.Migrate`, and every `SetupDB` copies it (`CREATE DATABASE ...
@@ -29,8 +37,8 @@ a full suite into a successful skip.
   pinned by `TestTemplateCopyMatchesTheTemplate`). Per-test `Migrate` made
   every test queue on the cluster-wide migration lock behind every other test
   process on the server. The template lives as long as its process; the
-  cleanup below removes it, so a direct `go test` leaves one per package
-  binary until `make test-clean-db`. `SetupRawDB` still hands out an empty,
+  next test process to start, or the cleanup below, removes it once the
+  process has exited. `SetupRawDB` still hands out an empty,
   unmigrated database.
 - **Shared roles.** The production migrations create the cluster-wide roles
   `ledger_owner` / `ledger_app` / `ledger_ro` idempotently, exactly as a
@@ -41,16 +49,23 @@ a full suite into a successful skip.
   processes cannot invalidate each other's credentials. It does so through
   `postgrestest.SetSharedRolePassword`, under a transaction-scoped advisory
   lock on the server's `postgres` database: two simultaneous `ALTER ROLE`s of
-  one role otherwise fail one side with `tuple concurrently updated`.
-- **Role graph.** Tests that create throwaway migration-credential roles and
-  assert the cluster-wide `ledger_owner` membership graph is unchanged hold
-  `pgtestenv.RoleGraphTestLockKey` exclusively for their duration, so another
-  process's runner role cannot appear in (or vanish from) their snapshot. `make db`
+  one role otherwise fail one side with `tuple concurrently updated`. `make db`
   (`scripts/dev-db.sh`, the local development database `ledger` on the same
   server) sets that same password on the three roles, so it and a running
   suite never break each other's logins. Until `ledger` is migrated nothing
   depends on the roles, and the cleanup below may drop them; re-run
   `make db` then.
+- **Role graph.** `pg_auth_members` is cluster-wide, and other processes on
+  the server -- other copies of this suite, and other projects that install
+  the ledger into their own databases -- grant their own roles `ledger_owner`
+  and drop them while a test runs. The migration-credential tests therefore
+  compare only the rows their own credential could change: rows whose member
+  or grantor is that credential or one of the three ledger roles
+  (`ledgerOwnerMembership` in `postgres/`). A non-superuser records itself as
+  grantor of every grant it makes and can revoke only grants whose grantor it
+  has the privileges of, so nothing the credential does falls outside that
+  scope; `TestLedgerOwnerMembership_IgnoresStrangersButSeesTheRunner` pins
+  both halves. No cross-process lock is needed for it.
 - **Destructive roundtrip.** `TestMigrations_FullDownChainAndReapply` runs
   Up → full Down → Up, and the baseline's down script drops its roles. It runs
   on the same server through `postgrestest.SetupRoleIsolatedRawDB` and
@@ -68,19 +83,35 @@ a full suite into a successful skip.
   shared role.
 - **Run lock and cleanup.** Every test process holds advisory lock
   `pgtestenv.RunLockKey` in shared mode (on the server's `postgres` database)
-  from its first PostgreSQL test until it exits. `make test` then runs
-  `go run ./internal/pgtestenv/pgtestclean`, whatever `go test` returned. It
-  takes the cluster migration lock and the run lock exclusively, without
-  waiting, and does nothing if either is busy — some ledger test process (any
-  run, any worktree, any machine on that server) is still alive, and that
-  run's own cleanup finishes the job. Holding both, it drops leftover
-  `ledger_test_<pid>_<n>` databases, the suite's own test roles
-  (`ledger_test_<pid>_<n>_{owner,app,ro}`, `ledger_noadmin_<n>`,
-  `ledger_bootstrap_<n>`), and the shared `ledger_owner` / `ledger_app` /
-  `ledger_ro` only when nothing in any database on the server depends on them
-  (another project that installed the ledger into its own database keeps
-  them). It touches no other names. A direct `go test` does not clean up;
-  `make test-clean-db` runs the cleanup alone.
+  from its first PostgreSQL test until it exits, and its process lock
+  `(pgtestenv.ProcessLockNamespace, <pid>)` exclusively: while that is held,
+  `ledger_test_<pid>_*` databases and roles belong to a live process. Leftovers
+  are reclaimed on two paths, and neither removes anything of a live process:
+  - **At process start** (`pgtestenv.ReclaimOrphans`, right after the
+    process takes its own lock and before it creates anything): every
+    `ledger_test_<pid>_<n>` database -- the per-process template and any
+    per-test database its cleanup could not drop -- and then every private
+    role `ledger_test_<pid>_<n>_{owner,app,ro}` of a pid whose process lock is
+    free. Best effort; what it dropped and what it could not are logged on
+    the process's first test.
+  - **After `make test`** (`go run ./internal/pgtestenv/pgtestclean`,
+    whatever `go test` returned). It tries to take the cluster migration lock
+    and the run lock exclusively, without waiting. If either is busy -- some
+    ledger test process (any run, any worktree, any machine on that server)
+    or a Migrate is still running -- it does only the start-up reclaim above.
+    Holding both, it drops leftover `ledger_test_<pid>_<n>` databases, the
+    suite's own test roles (`ledger_test_<pid>_<n>_{owner,app,ro}`, the
+    migration-credential tests' `ledger_<scenario>_<nanos>`), and the shared
+    `ledger_owner` / `ledger_app` / `ledger_ro` only when nothing in any
+    database on the server depends on them (another project that installed
+    the ledger into its own database keeps them). It touches no other names.
+    Either way its last line counts the ledger test databases and roles still
+    on the server, so a leak stays visible.
+
+  A direct `go test` does not run pgtestclean; `make test-clean-db` runs it
+  alone. `go run ./internal/pgtestenv/pgtestclean -list` changes nothing and
+  names every ledger test database and role on the server with whether the
+  process that created it is alive.
 
 To check the server afterwards:
 

@@ -3,6 +3,7 @@ package postgrestest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	ledgerpg "github.com/azex-ai/ledger/postgres"
 )
@@ -124,21 +124,60 @@ func SetupRoleIsolatedRawDB(t testing.TB) RoleIsolatedDB {
 
 	// Registered before the database exists so that, cleanups being LIFO, it
 	// runs after the database (which holds the roles' dependencies) is gone.
+	// Best effort for the same reason as registerDatabaseDrop: a role left
+	// behind is logged and reclaimed with its database (pgtestenv.
+	// ReclaimOrphans drops a pid's databases, then its roles), never a
+	// failure of a test that already ran.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		admin, err := pgxpool.New(ctx, base)
-		if err != nil {
-			t.Errorf("connect for role cleanup: %v", err)
-			return
-		}
-		defer admin.Close()
-		for _, role := range []string{roles.Owner, roles.App, roles.RO} {
-			if _, err := admin.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize()); err != nil {
-				t.Errorf("drop test role %s: %v", role, err)
-			}
+		if err := dropPrivateRoles(base, name, roles); err != nil {
+			t.Logf("postgrestest: private roles of %s were not dropped and are left for the orphan reclaim of the "+
+				"next test process or `make test-clean-db` (this does not fail the test): %v", name, err)
 		}
 	})
 	connStr := createNamedDatabase(t, base, name)
 	return RoleIsolatedDB{ConnString: connStr, Prefix: name, Roles: roles}
+}
+
+// dropPrivateRoles drops the three private roles of database db, with the
+// same attempt budget as dropDatabase. While db still exists (its own drop
+// failed) the roles still own its objects and DROP ROLE cannot succeed, so it
+// does not try.
+func dropPrivateRoles(base, db string, roles RoleNames) error {
+	var err error
+	for attempt := 1; attempt <= dropAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(dropBackoff)
+		}
+		if err = dropPrivateRolesOnce(base, db, roles); err == nil || errors.Is(err, errDatabaseStillExists) {
+			return err
+		}
+		err = fmt.Errorf("attempt %d of %d: %w", attempt, dropAttempts, err)
+	}
+	return err
+}
+
+var errDatabaseStillExists = errors.New("its database still exists, so they still own objects in it")
+
+func dropPrivateRolesOnce(base, db string, roles RoleNames) error {
+	ctx, cancel := context.WithTimeout(context.Background(), dropAttemptTimeout)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, base)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", db).Scan(&exists); err != nil {
+		return fmt.Errorf("check database %s: %w", db, err)
+	}
+	if exists {
+		return errDatabaseStillExists
+	}
+	var errs []error
+	for _, role := range []string{roles.Owner, roles.App, roles.RO} {
+		if _, err := conn.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize()); err != nil {
+			errs = append(errs, fmt.Errorf("drop role %s: %w", role, err))
+		}
+	}
+	return errors.Join(errs...)
 }
