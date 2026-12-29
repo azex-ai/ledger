@@ -12,9 +12,55 @@ Two artifacts live in this repo:
 From 0.5.0 onward the two are **version-aligned**: a coordinated release
 tags both at the same X.Y.Z (npm 0.4.0 / 0.5.0 were never published; the
 npm line jumps 0.3.0 → 0.5.1 to converge with the Go module). Entries
-below note which artifact a change affects.
+below note which artifact a change affects. 0.8.0 is an exception: it
+releases the Go module alone.
 
 ## [Unreleased]
+
+### @azex/ledger-react
+
+Not in 0.8.0, which releases the Go module only; the published package is
+still 0.7.0.
+
+- `@azex/ledger-react` follows hold cursors, keeps pagination available after
+  an empty net movement page, and scopes entry caches by holder, currency and
+  page size.
+
+## [0.8.0] — 2026-12-29
+
+Go module only: `@azex/ledger-react` stays at 0.7.0. Breaking changes ship
+without compatibility shims; `docs/BREAKING.md`'s `[0.8.0]` section says, per
+symbol and endpoint, what a consumer must do, and which locks migrations
+033-037 take.
+
+### Fixed first: v0.7.0 and earlier can reserve more than the balance
+
+**Affected:** every release up to and including v0.7.0. **Fixed in:** 0.8.0.
+
+With a balance of 100, two reservations of 80 could both succeed and hold 160,
+without an error. The check read the balance from a snapshot taken before the
+other reservation committed. It happens when the reservation runs in a
+`REPEATABLE READ` transaction, in either of two ways:
+
+- the host opens one itself: `Service.RunInTxWithOptions` with
+  `pgx.RepeatableRead`;
+- the server, database or role sets `default_transaction_isolation` to
+  `repeatable read`. Every transaction the library opened inherited it, so
+  two plain concurrent `Reserver().Reserve` calls are enough.
+
+On PostgreSQL's default, `READ COMMITTED`, with no isolation level passed,
+reservations were and are correct.
+
+Now transactions the library opens name `READ COMMITTED` instead of
+inheriting the session's default, and a balance-locking write inside a
+`REPEATABLE READ` or `SERIALIZABLE` transaction is refused with
+`core.ErrInvalidInput`.
+
+**What to do:** upgrade. Until then, run balance writes at `READ COMMITTED`.
+Code that passes `pgx.RepeatableRead` or `pgx.Serializable` around ledger
+writes must pass `pgx.ReadCommitted` after the upgrade. The
+[upgrade notes](docs/BREAKING.md) say how to tell whether a database is
+exposed and whether an account is over-reserved now.
 
 ### Changed
 
@@ -60,8 +106,14 @@ below note which artifact a change affects.
   `DATABASE_URL` with an unescaped `@` or `+`, a repeated
   parameter, or several hosts and one port can mean something else than
   before. Check yours against the [upgrade notes](docs/BREAKING.md).
-- Balance-locking writes require statement-level snapshots. Use
-  `pgx.ReadCommitted` for these writes. See [upgrade notes](docs/BREAKING.md).
+- `Reserver.Settle`, `SettlePartial`, `FinalizeSettlement` and `Release` take
+  the balance locks of their account before the reservation's row lock. In a
+  composed transaction, call `Booker.Transition` and journal reversals before
+  them, not after, or it can deadlock with a concurrent deposit
+  (`core.ErrTransient`). See [upgrade notes](docs/BREAKING.md).
+- A duplicate idempotency key found only at the insert is answered like any
+  other: the original record, or `core.ErrConflict` for a different payload.
+  It used to fail with SQLSTATE 25P02.
 - HTTP requests reject conflicting idempotency key aliases and out-of-range
   token or reservation durations. A zero reservation TTL retains the
   15-minute default.
@@ -99,9 +151,6 @@ below note which artifact a change affects.
   totals across sparse classifications, late postings and pending rollups.
 - Exclude webhook retries from successful delivery counts. Report worker
   errors during example shutdown.
-- `@azex/ledger-react` follows hold cursors, keeps pagination available after
-  an empty net movement page, and scopes entry caches by holder, currency and
-  page size.
 - The dashboard image installs and builds the local SDK workspace before
   bundling Next.js. The npm lockfile includes patched runtime and build tools.
 - Remove data races in process memory (2026-12-21 race audit): late
@@ -1829,7 +1878,8 @@ between minor versions while under active development (see SemVer policy in
   `./styles.css`.
 - Published to the public npm registry.
 
-[Unreleased]: https://github.com/azex-ai/ledger/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/azex-ai/ledger/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/azex-ai/ledger/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/azex-ai/ledger/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/azex-ai/ledger/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/azex-ai/ledger/compare/v0.4.1...v0.5.1
