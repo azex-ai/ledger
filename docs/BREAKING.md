@@ -31,6 +31,72 @@ lines; breaks in those are recorded here too, prefixed with the module path.
 
 ## [Unreleased]
 
+### useEntries and prefetchEntries
+
+Pass a nonzero holder and a currency UID. Queries with incomplete filters
+stay disabled. Use the same page size on the server and client for hydration.
+
+---
+
+## [0.8.0] — 2026-12-29
+
+Go module only. The first entry is the reason to upgrade.
+
+### Reservations at REPEATABLE READ: v0.7.0 and earlier can over-reserve
+
+Every release up to v0.7.0 can hold more than the balance when a reservation
+runs in a `REPEATABLE READ` transaction, without an error; CHANGELOG 0.8.0
+describes it. To see whether a database is exposed through its default, run
+this as the role the application connects with:
+
+```sql
+SHOW default_transaction_isolation;  -- 'read committed': not exposed this way
+SELECT coalesce(r.rolname, '(all roles)') AS role,
+       coalesce(d.datname, '(all databases)') AS database, s.setconfig
+FROM pg_db_role_setting s
+LEFT JOIN pg_roles r ON r.oid = s.setrole
+LEFT JOIN pg_database d ON d.oid = s.setdatabase
+WHERE array_to_string(s.setconfig, ',') LIKE '%default_transaction_isolation%';
+```
+
+The host's connection string or pool configuration can set it too, and host
+code can pass `pgx.RepeatableRead` to `Service.RunInTxWithOptions`: search for
+both.
+
+If it was exposed, look for accounts that are over-reserved now: for each
+holder and currency with an open reservation, compare
+`Reserver().HeldAmount` with the balance of the classifications whose
+`BalanceRole` is available. The upgrade does not change existing
+reservations: release the ones that should not stand.
+
+What the upgrade changes for host code is in the two `Service.RunInTx` entries
+below.
+
+### Migrations 033-037: locks, and running next to v0.7.0
+
+| Migration | Lock | How long |
+|---|---|---|
+| `033_period_close_commit_order` | `period_closes`, ACCESS EXCLUSIVE | moments; it refuses if the active close line would change (below) |
+| `034_balance_checkpoint_version` | `balance_checkpoints`, ACCESS EXCLUSIVE: balance reads and rollups wait | one scan of the table (a row per account and classification) |
+| `035_deposit_reorgs_reopen` | `deposit_reorgs`, ACCESS EXCLUSIVE | two indexes and an update of every row; the table holds reorg anomalies only |
+| `036_entries_classification_account_index` | `journal_entries`, SHARE: postings wait, reads do not | an index over all entries; on a large ledger pre-build it (RUNBOOK §23) |
+| `037_partition_bounds_utc` | none on a database built in UTC; otherwise four tables, ACCESS EXCLUSIVE | see its own entry |
+
+During a rolling deploy, or after going back to v0.7.0 without the down
+migrations:
+
+- v0.7.0 cannot record a deposit reorg once 035 has run (SQLSTATE 42P10): 035
+  replaces the unique index its `ON CONFLICT` names. This concerns hosts that
+  call `EnableOnchain`. The recheck of the new release detects the reorg again
+  while the booking is inside its window, so keep the overlap short.
+- Do not call `RebuildCheckpoint` while v0.7.0 runs (see migration 034 below).
+
+### github.com/shopspring/decimal v1.6.0
+
+Importing this module raises decimal to v1.6.0 in the host. By default it
+refuses to parse exponents beyond 10,000. No amount the ledger stores comes
+near that; check host code that parses decimals of its own.
+
 ### Migration 037 (`037_partition_bounds_utc`): month partitions are UTC
 
 Nothing to change in code. On a database built in UTC it changes two function
@@ -261,11 +327,6 @@ lifetime must fit the configured maximum.
 Send one `Idempotency-Key` header or one `idempotency_key` in the body.
 If both are present, use identical values. Conflicting nonempty values,
 including case variants of the field name, return HTTP 400.
-
-### useEntries and prefetchEntries
-
-Pass a nonzero holder and a currency UID. Queries with incomplete filters
-stay disabled. Use the same page size on the server and client for hydration.
 
 ### `postgres.DepositReorgStore.ResolveReorg` takes the `state_version` it was decided on; `ledger-cli reorgs resolve` needs `--state-version`; `service.ReorgRecorder` gains `RecordReorgObservation`
 
